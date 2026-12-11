@@ -155,7 +155,9 @@
     <ClInclude Include="hashmap.h" />
     <ClInclude Include="list.h" />
     <ClInclude Include="pch.h" />
+    <ClInclude Include="protocol.h" />
     <ClInclude Include="queue.h" />
+    <ClInclude Include="safe_queue.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Common.cpp" />
