@@ -141,6 +141,11 @@
   <ItemGroup>
     <ClCompile Include="Tracker.cpp" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Common\Common.vcxproj">
+      <Project>{92aec6bb-0f5e-4ef6-9b6c-1772db7a20db}</Project>
+    </ProjectReference>
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
