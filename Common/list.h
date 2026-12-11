@@ -22,7 +22,6 @@ public:
 	~List();
 	List(const List&);
 	List& operator=(const List&);
-	List(List&&) noexcept;
 
 	void push_back(const T&);
 	bool pop_front(T&);          
@@ -115,12 +114,14 @@ void List<T>::clear()
 	count = 0;
 }
 
+// Destructor
 template <typename T>
 List<T>::~List() 
 { 
 	clear(); 
 }
 
+// Copy constructor
 template <typename T>
 List<T>::List(const List& other)
 	: head(nullptr), tail(nullptr), count(0)
@@ -131,7 +132,7 @@ List<T>::List(const List& other)
 	}
 }
 
-
+// Copy operator
 template <typename T>
 List<T>& List<T>::operator=(const List& other)
 {
@@ -144,15 +145,6 @@ List<T>& List<T>::operator=(const List& other)
 		}
 	}
 	return *this;
-}
-
-template <typename T>
-List<T>::List(List&& other) noexcept
-	: head(other.head), tail(other.tail), count(other.count)
-{
-	other.head = nullptr;
-	other.tail = nullptr;
-	other.count = 0;
 }
 
 template <typename T>

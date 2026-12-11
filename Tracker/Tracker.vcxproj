@@ -21,7 +21,7 @@
   <PropertyGroup Label="Globals">
     <VCProjectVersion>18.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>
-    <ProjectGuid>{c8937b27-857f-4115-b372-199744a58d1a}</ProjectGuid>
+    <ProjectGuid>{1C591DC3-3EFA-FF2D-6206-7534FEC3F0CA}</ProjectGuid>
     <RootNamespace>Tracker</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
