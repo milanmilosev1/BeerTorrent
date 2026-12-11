@@ -1,0 +1,9 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="Common/Common.vcxproj" />
+  <Project Path="Peer/Peer.vcxproj" />
+  <Project Path="Tracker/Tracker.vcxproj" />
+</Solution>
