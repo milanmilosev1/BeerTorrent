@@ -159,7 +159,9 @@
     <ClInclude Include="queue.h" />
     <ClInclude Include="RingBuffer.h" />
     <ClInclude Include="safe_queue.h" />
+    <ClInclude Include="sha1.h" />
     <ClInclude Include="ThreadPool.h" />
+    <ClInclude Include="torrent_info.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Common.cpp" />
@@ -169,6 +171,8 @@
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="sha1.cpp" />
+    <ClCompile Include="torrent_info.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
