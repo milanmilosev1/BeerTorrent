@@ -1,7 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <climits>
-#include "Queue.h"
+#include "queue.h"
 
 template <typename T>
 class SafeQueue
