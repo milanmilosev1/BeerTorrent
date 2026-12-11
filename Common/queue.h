@@ -9,7 +9,7 @@ private:
 
 public:
 	void enqueue(const T&);
-	bool dequeue(const T&);
+	bool dequeue(T&);
 	bool empty() const;
 	size_t size() const;
 };
@@ -21,7 +21,7 @@ void Queue<T>::enqueue(const T& value)
 }
 
 template<typename T>
-bool Queue<T>::dequeue(const T& value)
+bool Queue<T>::dequeue(T& value)
 {
 	return data.pop_front(value);
 }
