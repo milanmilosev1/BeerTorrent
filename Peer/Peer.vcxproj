@@ -21,7 +21,7 @@
   <PropertyGroup Label="Globals">
     <VCProjectVersion>18.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>
-    <ProjectGuid>{43cbf990-afd0-4417-8aea-bc9d554afd9c}</ProjectGuid>
+    <ProjectGuid>{D27CEBFD-52B7-2394-E236-5AFEEE2E9DDC}</ProjectGuid>
     <RootNamespace>Peer</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
