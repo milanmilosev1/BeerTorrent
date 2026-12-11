@@ -157,7 +157,9 @@
     <ClInclude Include="pch.h" />
     <ClInclude Include="protocol.h" />
     <ClInclude Include="queue.h" />
+    <ClInclude Include="RingBuffer.h" />
     <ClInclude Include="safe_queue.h" />
+    <ClInclude Include="ThreadPool.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Common.cpp" />
