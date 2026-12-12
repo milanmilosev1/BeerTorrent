@@ -2,8 +2,8 @@
 #include "torrent_info.h"
 #include "sha1.h"
 #include <windows.h>
-#include <cstring>
-#include <new>
+#include <string.h>
+#include <stdlib.h>
 
 namespace
 {
@@ -152,7 +152,7 @@ namespace
 
     char* copyString(const char* s, size_t length)
     {
-        char* copy = new (std::nothrow) char[length + 1];
+        char* copy = (char*)malloc(length + 1);
         if (copy != nullptr)
         {
             memcpy(copy, s, length);
@@ -187,9 +187,9 @@ TorrentInfo::~TorrentInfo()
 
 void TorrentInfo::clear()
 {
-    delete[] name;
-    delete[] pieceHashes;
-    delete[] trackerHost;
+    free(name);
+    free(pieceHashes);
+    free(trackerHost);
     name = nullptr;
     pieceHashes = nullptr;
     trackerHost = nullptr;
@@ -251,12 +251,12 @@ bool TorrentInfo::createFromFile(const char* filePath, const char* host, uint16_
         return fail("too many pieces, use a bigger piece size");
     }
 
-    uint8_t* hashes = new (std::nothrow) uint8_t[(size_t)count * BT_HASH_SIZE];
-    uint8_t* buffer = new (std::nothrow) uint8_t[size];
+    uint8_t* hashes = (uint8_t*)malloc((size_t)count * BT_HASH_SIZE);
+    uint8_t* buffer = (uint8_t*)malloc(size);
     if (hashes == nullptr || buffer == nullptr)
     {
-        delete[] hashes;
-        delete[] buffer;
+        free(hashes);
+        free(buffer);
         CloseHandle(file);
         return fail("out of memory");
     }
@@ -273,12 +273,12 @@ bool TorrentInfo::createFromFile(const char* filePath, const char* host, uint16_
             ok = fail("SHA-1 failed");
     }
 
-    delete[] buffer;
+    free(buffer);
     CloseHandle(file);
 
     if (!ok)
     {
-        delete[] hashes;
+        free(hashes);
         return false;
     }
 
@@ -338,14 +338,14 @@ void TorrentInfo::serialize(uint8_t* out) const
 bool TorrentInfo::computeInfoHash()
 {
     size_t size = serializedSize();
-    uint8_t* buffer = new (std::nothrow) uint8_t[size];
+    uint8_t* buffer = (uint8_t*)malloc(size);
     if (buffer == nullptr)
         return fail("out of memory");
 
     serialize(buffer);
     size_t offset = infoOffset();
     bool ok = Sha1::hash(buffer + offset, size - offset, infoHash);
-    delete[] buffer;
+    free(buffer);
 
     return ok ? true : fail("SHA-1 failed");
 }
@@ -358,7 +358,7 @@ bool TorrentInfo::save(const char* torrentPath) const
         return fail("torrent is empty");
 
     size_t size = serializedSize();
-    uint8_t* buffer = new (std::nothrow) uint8_t[size];
+    uint8_t* buffer = (uint8_t*)malloc(size);
     if (buffer == nullptr)
         return fail("out of memory");
     serialize(buffer);
@@ -367,13 +367,13 @@ bool TorrentInfo::save(const char* torrentPath) const
                               FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE)
     {
-        delete[] buffer;
+        free(buffer);
         return fail("cannot create torrent file");
     }
 
     bool ok = writeExact(file, buffer, size);
     CloseHandle(file);
-    delete[] buffer;
+    free(buffer);
 
     return ok ? true : fail("error while writing torrent file");
 }
@@ -400,7 +400,7 @@ bool TorrentInfo::load(const char* torrentPath)
     }
 
     size_t size = (size_t)fileLength.QuadPart;
-    uint8_t* buffer = new (std::nothrow) uint8_t[size];
+    uint8_t* buffer = (uint8_t*)malloc(size);
     if (buffer == nullptr)
     {
         CloseHandle(file);
@@ -411,7 +411,7 @@ bool TorrentInfo::load(const char* torrentPath)
     CloseHandle(file);
     if (!readOk)
     {
-        delete[] buffer;
+        free(buffer);
         return fail("error while reading torrent file");
     }
 
@@ -455,16 +455,16 @@ bool TorrentInfo::load(const char* torrentPath)
 
     if (error != nullptr)
     {
-        delete[] buffer;
+        free(buffer);
         return fail(error);
     }
 
     name = copyString(fileName, nameLength);
     trackerHost = copyString(host, hostLength);
-    pieceHashes = new (std::nothrow) uint8_t[(size_t)count * BT_HASH_SIZE];
+    pieceHashes = (uint8_t*)malloc((size_t)count * BT_HASH_SIZE);
     if (name == nullptr || trackerHost == nullptr || pieceHashes == nullptr)
     {
-        delete[] buffer;
+        free(buffer);
         clear();
         return fail("out of memory");
     }
@@ -477,7 +477,7 @@ bool TorrentInfo::load(const char* torrentPath)
 
     // hash the info part exactly as it is stored in the file
     bool hashOk = Sha1::hash(buffer + infoStart, size - infoStart, infoHash);
-    delete[] buffer;
+    free(buffer);
 
     if (!hashOk)
     {
