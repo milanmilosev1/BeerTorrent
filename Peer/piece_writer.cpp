@@ -1,6 +1,7 @@
 #include "piece_writer.h"
 #include "piece_manager.h"
 #include "torrent_info.h"
+#include "file_io.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -118,7 +119,7 @@ void PieceWriter::run()
     PieceBuffer job;
     while (buffer->pop(job))            // false: closed and empty
     {
-        bool ok = writeAt(torrent->getPieceOffset(job.index), job.data, job.length);
+        bool ok = File_WriteAt(file, torrent->getPieceOffset(job.index), job.data, job.length);
         free(job.data);
 
         if (ok)
@@ -137,27 +138,6 @@ void PieceWriter::run()
     }
 }
 
-bool PieceWriter::writeAt(uint64_t offset, const uint8_t* data, uint32_t length)
-{
-    while (length > 0)
-    {
-        // OVERLAPPED on a normal (synchronous) handle = write at this offset
-        OVERLAPPED position;
-        memset(&position, 0, sizeof(position));
-        position.Offset = (DWORD)(offset & 0xFFFFFFFF);
-        position.OffsetHigh = (DWORD)(offset >> 32);
-
-        DWORD done = 0;
-        if (!WriteFile(file, data, length, &done, &position) || done == 0)
-            return false;
-
-        offset += done;
-        data += done;
-        length -= done;
-    }
-    return true;
-}
-
 bool PieceWriter::isRunning() const
 {
     return thread != NULL;
@@ -165,10 +145,10 @@ bool PieceWriter::isRunning() const
 
 uint32_t PieceWriter::getWrittenCount() const
 {
-    return (uint32_t)written;
+    return (uint32_t)InterlockedCompareExchange(&written, 0, 0);
 }
 
 uint32_t PieceWriter::getErrorCount() const
 {
-    return (uint32_t)errors;
+    return (uint32_t)InterlockedCompareExchange(&errors, 0, 0);
 }

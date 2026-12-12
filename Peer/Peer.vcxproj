@@ -146,10 +146,16 @@
     <ClCompile Include="Peer.cpp" />
     <ClCompile Include="piece_manager.cpp" />
     <ClCompile Include="piece_writer.cpp" />
+    <ClCompile Include="upload_server.cpp" />
+    <ClCompile Include="downloader.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="piece_manager.h" />
     <ClInclude Include="piece_writer.h" />
+    <ClInclude Include="file_io.h" />
+    <ClInclude Include="socket_list.h" />
+    <ClInclude Include="upload_server.h" />
+    <ClInclude Include="downloader.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Common\Common.vcxproj">

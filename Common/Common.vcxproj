@@ -154,6 +154,7 @@
     <ClInclude Include="framework.h" />
     <ClInclude Include="hashmap.h" />
     <ClInclude Include="list.h" />
+    <ClInclude Include="net.h" />
     <ClInclude Include="pch.h" />
     <ClInclude Include="protocol.h" />
     <ClInclude Include="queue.h" />
@@ -172,7 +173,9 @@
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="sha1.cpp" />
+    <ClCompile Include="net.cpp" />
     <ClCompile Include="torrent_info.cpp" />
+    <ClCompile Include="ThreadPool.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
