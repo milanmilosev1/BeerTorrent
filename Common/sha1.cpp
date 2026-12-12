@@ -8,7 +8,7 @@ namespace
 {
     // Opened once and shared by all threads (algorithm handles are thread safe).
     // InitOnceExecuteOnce guarantees that only one thread opens it.
-    // Intentionally never closed: it lives until the process exits.
+    // Closed by Sha1::shutdown() at program exit.
     INIT_ONCE providerOnce = INIT_ONCE_STATIC_INIT;
     BCRYPT_ALG_HANDLE providerHandle = NULL;
 
@@ -97,4 +97,13 @@ void Sha1::toHex(const uint8_t* hash, char out[BT_HASH_SIZE * 2 + 1])
         out[i * 2 + 1] = digits[hash[i] & 0x0F];
     }
     out[BT_HASH_SIZE * 2] = '\0';
+}
+
+void Sha1::shutdown()
+{
+    if (providerHandle != NULL)
+    {
+        BCryptCloseAlgorithmProvider(providerHandle, 0);
+        providerHandle = NULL;
+    }
 }

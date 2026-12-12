@@ -21,9 +21,15 @@
     <ClCompile Include="piece_manager.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="piece_writer.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="piece_manager.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="piece_writer.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>

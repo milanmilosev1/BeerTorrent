@@ -69,7 +69,7 @@ bool PieceManager::init(uint32_t count)
         return false;
 
     states = (uint8_t*)malloc(count);
-    availability = (uint32_t*)malloc(count * sizeof(uint32_t));
+    availability = (uint16_t*)malloc(count * sizeof(uint16_t));
     bitfield = (uint8_t*)malloc(BT_BITFIELD_SIZE(count));
     if (states == nullptr || availability == nullptr || bitfield == nullptr)
     {
@@ -77,8 +77,8 @@ bool PieceManager::init(uint32_t count)
         return false;
     }
 
-    memset(states, PIECE_MISSING, count);
-    memset(availability, 0, count * sizeof(uint32_t));
+    memset(states, NEMA, count);
+    memset(availability, 0, count * sizeof(uint16_t));
     memset(bitfield, 0, BT_BITFIELD_SIZE(count));
     pieceCount = count;
     return true;
@@ -155,7 +155,7 @@ bool PieceManager::addPeerBitfield(const uint8_t* bf, size_t length)
         return false;
 
     for (uint32_t i = 0; i < pieceCount; ++i)
-        if (BT_BitfieldGet(bf, i))
+        if (BT_BitfieldGet(bf, i) && availability[i] < 0xFFFF)
             ++availability[i];
     return true;
 }
@@ -177,7 +177,8 @@ bool PieceManager::addPeerPiece(uint32_t index)
     Lock lock(cs);
     if (index >= pieceCount)
         return false;
-    ++availability[index];
+    if (availability[index] < 0xFFFF)
+        ++availability[index];
     return true;
 }
 
@@ -204,7 +205,7 @@ bool PieceManager::pickRarest(const uint8_t* peerBitfield, size_t length, uint32
     uint32_t start = nextRandom() % pieceCount;
     bool found = false;
     uint32_t best = 0;
-    uint32_t bestAvailability = 0;
+    uint16_t bestAvailability = 0;
 
     for (uint32_t n = 0; n < pieceCount; ++n)
     {
@@ -212,7 +213,7 @@ bool PieceManager::pickRarest(const uint8_t* peerBitfield, size_t length, uint32
         if (i >= pieceCount)
             i -= pieceCount;
 
-        if (states[i] != PIECE_MISSING || !BT_BitfieldGet(peerBitfield, i))
+        if (states[i] != NEMA || !BT_BitfieldGet(peerBitfield, i))
             continue;
 
         if (!found || availability[i] < bestAvailability)
@@ -228,7 +229,7 @@ bool PieceManager::pickRarest(const uint8_t* peerBitfield, size_t length, uint32
     if (!found)
         return false;
 
-    states[best] = PIECE_IN_PROGRESS;
+    states[best] = U_TOKU;
     outIndex = best;
     return true;
 }
@@ -236,19 +237,19 @@ bool PieceManager::pickRarest(const uint8_t* peerBitfield, size_t length, uint32
 bool PieceManager::markFailed(uint32_t index)
 {
     Lock lock(cs);
-    if (index >= pieceCount || states[index] != PIECE_IN_PROGRESS)
+    if (index >= pieceCount || states[index] != U_TOKU)
         return false;
-    states[index] = PIECE_MISSING;
+    states[index] = NEMA;
     return true;
 }
 
 void PieceManager::setHave(uint32_t index)
 {
     // called under lock
-    if (states[index] == PIECE_HAVE)
+    if (states[index] == IMA)
         return;
 
-    states[index] = PIECE_HAVE;
+    states[index] = IMA;
     BT_BitfieldSet(bitfield, index);
     ++haveCount;
     if (haveCount == pieceCount)
@@ -288,16 +289,16 @@ PieceState PieceManager::getState(uint32_t index) const
 {
     Lock lock(cs);
     if (index >= pieceCount)
-        return PIECE_MISSING;
+        return NEMA;
     return (PieceState)states[index];
 }
 
 bool PieceManager::hasPiece(uint32_t index) const
 {
-    return getState(index) == PIECE_HAVE;
+    return getState(index) == IMA;
 }
 
-uint32_t PieceManager::getAvailability(uint32_t index) const
+uint16_t PieceManager::getAvailability(uint32_t index) const
 {
     Lock lock(cs);
     if (index >= pieceCount)
