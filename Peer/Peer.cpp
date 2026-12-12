@@ -11,6 +11,11 @@
 #include "torrent_info.h"
 #include "piece_manager.h"
 #include "piece_writer.h"
+#include "file_io.h"
+#include "net.h"
+#include "upload_server.h"
+#include "downloader.h"
+#include <conio.h>
 
 namespace
 {
@@ -24,7 +29,11 @@ namespace
                "  Peer.exe verify <file.torrent> <file>\n"
                "      checks every piece of the file against the torrent\n"
                "  Peer.exe localcopy <file.torrent> <source> <destination> [workers]\n"
-               "      local test of download workers -> ring buffer -> TW (no network)\n");
+               "      local test of download workers -> ring buffer -> TW (no network)\n"
+               "  Peer.exe run <file.torrent> <file> <listen_port> [peer_ip:port ...] [--linger seconds]\n"
+               "      seeder (file complete) or leecher; peers are download candidates\n"
+               "      until the tracker is ready; --linger: exit N s after the download completes\n"
+               "      stop with q or Ctrl+C\n");
     }
 
     bool parseNumber(const char* text, unsigned long minValue, unsigned long maxValue, unsigned long& out)
@@ -172,25 +181,6 @@ namespace
         volatile LONG      hashFailures;
     };
 
-    bool readAt(HANDLE file, uint64_t offset, uint8_t* buffer, uint32_t length)
-    {
-        while (length > 0)
-        {
-            OVERLAPPED position;
-            memset(&position, 0, sizeof(position));
-            position.Offset = (DWORD)(offset & 0xFFFFFFFF);
-            position.OffsetHigh = (DWORD)(offset >> 32);
-
-            DWORD done = 0;
-            if (!ReadFile(file, buffer, length, &done, &position) || done == 0)
-                return false;
-            offset += done;
-            buffer += done;
-            length -= done;
-        }
-        return true;
-    }
-
     // Plays the role of a download worker: instead of REQUEST/PIECE over a socket
     // it reads the piece from the source file.
     DWORD WINAPI copyWorker(LPVOID param)
@@ -213,7 +203,7 @@ namespace
                 break;
             }
 
-            if (!readAt(source, ctx->torrent->getPieceOffset(index), data, length) ||
+            if (!File_ReadAt(source, ctx->torrent->getPieceOffset(index), data, length) ||
                 !ctx->torrent->verifyPiece(index, data, length))
             {
                 InterlockedIncrement(&ctx->hashFailures);
@@ -331,6 +321,186 @@ namespace
         free(seeder);
         return pieces.isComplete() ? 0 : 2;
     }
+
+    // ---------- run: real peer (upload + download over TCP) ----------
+
+    HANDLE g_stopEvent = NULL;
+
+    BOOL WINAPI onConsoleCtrl(DWORD)
+    {
+        SetEvent(g_stopEvent);              // Ctrl+C: regular shutdown, not process kill
+        return TRUE;
+    }
+
+    void makePeerId(uint8_t id[BT_PEER_ID_SIZE])
+    {
+        memcpy(id, "-BT0001-", 8);
+        LARGE_INTEGER counter;
+        QueryPerformanceCounter(&counter);
+        uint64_t x = (uint64_t)counter.QuadPart ^ ((uint64_t)GetCurrentProcessId() << 32) ^ GetTickCount64();
+        for (int i = 8; i < BT_PEER_ID_SIZE; ++i)
+        {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            id[i] = (uint8_t)(x >> 56);
+        }
+    }
+
+    int cmdRun(int argc, char* argv[])
+    {
+        if (argc < 5)
+        {
+            printUsage();
+            return 1;
+        }
+
+        unsigned long port = 0;
+        if (!parseNumber(argv[4], 1, 65535, port))
+        {
+            printf("Invalid port: %s\n", argv[4]);
+            return 1;
+        }
+
+        // candidates from the command line (later: from the tracker, through TT)
+        PeerInfo* candidates = (PeerInfo*)malloc((argc > 5 ? argc - 5 : 1) * sizeof(PeerInfo));
+        int candidateCount = 0;
+        long linger = -1;
+        if (candidates == nullptr)
+            return 1;
+        for (int i = 5; i < argc; ++i)
+        {
+            unsigned long seconds = 0;
+            if (strcmp(argv[i], "--linger") == 0 && i + 1 < argc && parseNumber(argv[i + 1], 0, 86400, seconds))
+            {
+                linger = (long)seconds;
+                ++i;
+            }
+            else if (Net_ParseAddress(argv[i], candidates[candidateCount]))
+                ++candidateCount;
+            else
+            {
+                printf("Invalid peer address: %s\n", argv[i]);
+                free(candidates);
+                return 1;
+            }
+        }
+
+        TorrentInfo torrent;
+        if (!torrent.load(argv[2]))
+        {
+            printf("Load failed: %s\n", torrent.getLastError());
+            free(candidates);
+            return 1;
+        }
+        if (!Net_Init())
+        {
+            printf("WSAStartup failed\n");
+            free(candidates);
+            return 1;
+        }
+
+        int result = 1;
+        {
+            PieceManager pieces;
+            SafeQueue<uint32_t> haves;          // HAVE messages for TT
+            PieceWriter writer;
+            UploadServer upload;
+            Downloader downloader;
+            uint8_t peerId[BT_PEER_ID_SIZE];
+            makePeerId(peerId);
+
+            if (!pieces.initFromFile(torrent, argv[3]))
+                printf("Cannot check %s\n", argv[3]);
+            else if (!writer.start(torrent, argv[3], pieces, &haves))
+                printf("Cannot open %s for writing\n", argv[3]);
+            else if (!upload.start(torrent, pieces, argv[3], peerId, (uint16_t)port))
+                printf("Cannot listen on port %lu\n", port);
+            else
+            {
+                bool seeder = pieces.isComplete();
+                if (!seeder)
+                {
+                    downloader.start(torrent, pieces, writer, peerId);
+                    for (int i = 0; i < candidateCount; ++i)
+                        downloader.addCandidate(candidates[i]);
+                }
+
+                g_stopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+                SetConsoleCtrlHandler(onConsoleCtrl, TRUE);
+
+                printf("%s on port %lu: %u / %u pieces, %d candidates. Stop with q or Ctrl+C.\n",
+                       seeder ? "Seeder" : "Leecher", port, (unsigned)pieces.getHaveCount(),
+                       (unsigned)pieces.getPieceCount(), candidateCount);
+
+                ULONGLONG startTime = GetTickCount64();
+                ULONGLONG completeTime = seeder ? startTime : 0;
+
+                ULONGLONG lastPrint = startTime;
+                for (;;)
+                {
+                    // wake up on Ctrl+C, on download complete (exact time) or every 200 ms
+                    HANDLE events[2] = { g_stopEvent, pieces.getCompleteEvent() };
+                    DWORD waitResult = WaitForMultipleObjects(completeTime == 0 ? 2 : 1, events, FALSE, 200);
+                    if (waitResult == WAIT_OBJECT_0)
+                        break;
+                    if (_kbhit() && (_getch() == 'q'))
+                        break;
+
+                    ULONGLONG now = GetTickCount64();
+                    double mb = downloader.getDownloadedBytes() / (1024.0 * 1024.0);
+
+                    if (completeTime == 0 && pieces.isComplete())
+                    {
+                        completeTime = now;
+                        double seconds = (now - startTime) / 1000.0;
+                        printf("DOWNLOAD COMPLETE in %.3f s, %.2f MB/s\n", seconds, seconds > 0 ? mb / seconds : 0.0);
+                        printf("RESULT time_ms=%llu bytes=%llu hash_failures=%u\n",
+                               (unsigned long long)(now - startTime),
+                               (unsigned long long)downloader.getDownloadedBytes(),
+                               (unsigned)downloader.getHashFailures());
+                        fflush(stdout);
+                    }
+
+                    if (now - lastPrint >= 1000)
+                    {
+                        lastPrint = now;
+                        printf("[%7.1f s] %u / %u pieces | down %.1f MB (%d conns) | up %u pieces, %u rejects (%d conns)\n",
+                               (now - startTime) / 1000.0, (unsigned)pieces.getHaveCount(), (unsigned)pieces.getPieceCount(),
+                               mb, downloader.getConnections(), (unsigned)upload.getUploadedPieces(),
+                               (unsigned)upload.getRejected(), upload.getConnections());
+                        fflush(stdout);
+                    }
+
+                    if (linger >= 0 && completeTime != 0 && now - completeTime >= (ULONGLONG)linger * 1000)
+                        break;
+                }
+
+                // regular shutdown: download -> upload -> TW
+                printf("Stopping...\n");
+                SetConsoleCtrlHandler(onConsoleCtrl, FALSE);
+                downloader.stop();
+                upload.stop();
+                writer.stop();
+
+                uint32_t haveCount = 0, index;
+                while (haves.tryDequeue(index))
+                    ++haveCount;
+
+                printf("Stopped: %u / %u pieces, uploaded %u pieces, %u HAVE for TT\n",
+                       (unsigned)pieces.getHaveCount(), (unsigned)pieces.getPieceCount(),
+                       (unsigned)upload.getUploadedPieces(), (unsigned)haveCount);
+
+                CloseHandle(g_stopEvent);
+                g_stopEvent = NULL;
+                result = pieces.isComplete() ? 0 : 2;
+            }
+        }
+
+        Net_Cleanup();
+        free(candidates);
+        return result;
+    }
 }
 
 int main(int argc, char* argv[])
@@ -351,6 +521,8 @@ int main(int argc, char* argv[])
         result = cmdVerify(argc, argv);
     else if (strcmp(argv[1], "localcopy") == 0)
         result = cmdLocalCopy(argc, argv);
+    else if (strcmp(argv[1], "run") == 0)
+        result = cmdRun(argc, argv);
     else
         printUsage();
 

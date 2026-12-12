@@ -24,12 +24,30 @@
     <ClCompile Include="piece_writer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="upload_server.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="downloader.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="piece_manager.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="piece_writer.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="file_io.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="socket_list.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="upload_server.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="downloader.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>

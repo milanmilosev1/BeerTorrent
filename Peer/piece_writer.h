@@ -61,7 +61,6 @@ public:
 private:
     static DWORD WINAPI threadMain(LPVOID param);
     void run();
-    bool writeAt(uint64_t offset, const uint8_t* data, uint32_t length);
     void closeAll();
 
     RingBuffer<PieceBuffer>* buffer;
@@ -72,6 +71,6 @@ private:
     PieceManager*        pieces;
     SafeQueue<uint32_t>* haveQueue;
 
-    volatile LONG written;
-    volatile LONG errors;
+    mutable volatile LONG written;
+    mutable volatile LONG errors;
 };
