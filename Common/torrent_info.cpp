@@ -7,8 +7,10 @@
 
 namespace
 {
+    const size_t HEADER_SIZE = BT_TORRENT_MAGIC_LEN + 4 + BT_HASH_SIZE;
+
     const uint64_t MAX_TORRENT_FILE_SIZE =
-        64 + BT_MAX_HOST_LEN + BT_MAX_NAME_LEN + (uint64_t)BT_MAX_PIECE_COUNT * BT_HASH_SIZE;
+        HEADER_SIZE + 2 + BT_MAX_NAME_LEN + 16 + (uint64_t)BT_MAX_PIECE_COUNT * BT_HASH_SIZE;
 
     // ---------- little-endian writing ----------
 
@@ -137,30 +139,6 @@ namespace
         return true;
     }
 
-    bool isValidHost(const char* s, size_t length)
-    {
-        if (length == 0 || length > BT_MAX_HOST_LEN)
-            return false;
-        for (size_t i = 0; i < length; ++i)
-        {
-            unsigned char c = (unsigned char)s[i];
-            if (c <= 32 || c >= 127)
-                return false;
-        }
-        return true;
-    }
-
-    char* copyString(const char* s, size_t length)
-    {
-        char* copy = (char*)malloc(length + 1);
-        if (copy != nullptr)
-        {
-            memcpy(copy, s, length);
-            copy[length] = '\0';
-        }
-        return copy;
-    }
-
     const char* baseName(const char* path)
     {
         const char* name = path;
@@ -174,10 +152,10 @@ namespace
 // ---------- construction ----------
 
 TorrentInfo::TorrentInfo()
-    : name(nullptr), fileSize(0), pieceSize(0), pieceCount(0), pieceHashes(nullptr),
-      trackerHost(nullptr), trackerPort(0), lastError("")
+    : fileSize(0), pieceSize(0), pieceCount(0), pieceHash(nullptr), lastError("")
 {
     memset(infoHash, 0, sizeof(infoHash));
+    fileName[0] = '\0';
 }
 
 TorrentInfo::~TorrentInfo()
@@ -187,16 +165,12 @@ TorrentInfo::~TorrentInfo()
 
 void TorrentInfo::clear()
 {
-    free(name);
-    free(pieceHashes);
-    free(trackerHost);
-    name = nullptr;
-    pieceHashes = nullptr;
-    trackerHost = nullptr;
+    free(pieceHash);
+    pieceHash = nullptr;
+    fileName[0] = '\0';
     fileSize = 0;
     pieceSize = 0;
     pieceCount = 0;
-    trackerPort = 0;
     memset(infoHash, 0, sizeof(infoHash));
 }
 
@@ -208,22 +182,18 @@ bool TorrentInfo::fail(const char* message) const
 
 // ---------- create ----------
 
-bool TorrentInfo::createFromFile(const char* filePath, const char* host, uint16_t port, uint32_t size)
+bool TorrentInfo::createFromFile(const char* filePath, uint32_t size)
 {
     clear();
 
-    if (filePath == nullptr || host == nullptr)
+    if (filePath == nullptr)
         return fail("missing argument");
-    if (!isValidHost(host, strlen(host)))
-        return fail("invalid tracker host");
-    if (port == 0)
-        return fail("invalid tracker port");
     if (size < BT_MIN_PIECE_SIZE || size > BT_MAX_PIECE_SIZE)
         return fail("piece size out of range");
 
-    const char* fileName = baseName(filePath);
-    size_t nameLength = strlen(fileName);
-    if (!isValidName(fileName, nameLength))
+    const char* name = baseName(filePath);
+    size_t nameLength = strlen(name);
+    if (!isValidName(name, nameLength))
         return fail("invalid file name");
 
     HANDLE file = CreateFileA(filePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
@@ -251,7 +221,7 @@ bool TorrentInfo::createFromFile(const char* filePath, const char* host, uint16_
         return fail("too many pieces, use a bigger piece size");
     }
 
-    uint8_t* hashes = (uint8_t*)malloc((size_t)count * BT_HASH_SIZE);
+    uint8_t (*hashes)[BT_HASH_SIZE] = (uint8_t (*)[BT_HASH_SIZE])malloc((size_t)count * BT_HASH_SIZE);
     uint8_t* buffer = (uint8_t*)malloc(size);
     if (hashes == nullptr || buffer == nullptr)
     {
@@ -269,7 +239,7 @@ bool TorrentInfo::createFromFile(const char* filePath, const char* host, uint16_
 
         if (!readExact(file, buffer, length))
             ok = fail("error while reading file");
-        else if (!Sha1::hash(buffer, length, hashes + i * BT_HASH_SIZE))
+        else if (!Sha1::hash(buffer, length, hashes[i]))
             ok = fail("SHA-1 failed");
     }
 
@@ -282,72 +252,52 @@ bool TorrentInfo::createFromFile(const char* filePath, const char* host, uint16_
         return false;
     }
 
-    name = copyString(fileName, nameLength);
-    trackerHost = copyString(host, strlen(host));
-    pieceHashes = hashes;
+    memcpy(fileName, name, nameLength);
+    fileName[nameLength] = '\0';
+    pieceHash = hashes;
     fileSize = total;
     pieceSize = size;
     pieceCount = (uint32_t)count;
-    trackerPort = port;
 
-    if (name == nullptr || trackerHost == nullptr)
+    if (!computeInfoHash(infoHash))
     {
         clear();
-        return fail("out of memory");
-    }
-    if (!computeInfoHash())
-    {
-        clear();
-        return false;
+        return fail("SHA-1 failed");
     }
     return true;
 }
 
 // ---------- serialization ----------
 
-size_t TorrentInfo::infoOffset() const
+size_t TorrentInfo::infoSize() const
 {
-    return BT_TORRENT_MAGIC_LEN + 4 + 2 + 2 + strlen(trackerHost);
+    return 2 + strlen(fileName) + 8 + 4 + 4 + (size_t)pieceCount * BT_HASH_SIZE;
 }
 
-size_t TorrentInfo::serializedSize() const
+void TorrentInfo::serializeInfo(uint8_t* out) const
 {
-    return infoOffset() + 2 + strlen(name) + 8 + 4 + 4 + (size_t)pieceCount * BT_HASH_SIZE;
-}
-
-void TorrentInfo::serialize(uint8_t* out) const
-{
-    size_t hostLength = strlen(trackerHost);
-    size_t nameLength = strlen(name);
+    size_t nameLength = strlen(fileName);
 
     uint8_t* p = out;
-    p = putBytes(p, BT_TORRENT_MAGIC, BT_TORRENT_MAGIC_LEN);
-    p = put32(p, BT_TORRENT_VERSION);
-    p = put16(p, trackerPort);
-    p = put16(p, (uint16_t)hostLength);
-    p = putBytes(p, trackerHost, hostLength);
-
     p = put16(p, (uint16_t)nameLength);
-    p = putBytes(p, name, nameLength);
+    p = putBytes(p, fileName, nameLength);
     p = put64(p, fileSize);
     p = put32(p, pieceSize);
     p = put32(p, pieceCount);
-    putBytes(p, pieceHashes, (size_t)pieceCount * BT_HASH_SIZE);
+    putBytes(p, pieceHash, (size_t)pieceCount * BT_HASH_SIZE);
 }
 
-bool TorrentInfo::computeInfoHash()
+bool TorrentInfo::computeInfoHash(uint8_t out[BT_HASH_SIZE]) const
 {
-    size_t size = serializedSize();
+    size_t size = infoSize();
     uint8_t* buffer = (uint8_t*)malloc(size);
     if (buffer == nullptr)
-        return fail("out of memory");
+        return false;
 
-    serialize(buffer);
-    size_t offset = infoOffset();
-    bool ok = Sha1::hash(buffer + offset, size - offset, infoHash);
+    serializeInfo(buffer);
+    bool ok = Sha1::hash(buffer, size, out);
     free(buffer);
-
-    return ok ? true : fail("SHA-1 failed");
+    return ok;
 }
 
 // ---------- save / load ----------
@@ -357,11 +307,16 @@ bool TorrentInfo::save(const char* torrentPath) const
     if (!isValid())
         return fail("torrent is empty");
 
-    size_t size = serializedSize();
+    size_t size = HEADER_SIZE + infoSize();
     uint8_t* buffer = (uint8_t*)malloc(size);
     if (buffer == nullptr)
         return fail("out of memory");
-    serialize(buffer);
+
+    uint8_t* p = buffer;
+    p = putBytes(p, BT_TORRENT_MAGIC, BT_TORRENT_MAGIC_LEN);
+    p = put32(p, BT_TORRENT_VERSION);
+    p = putBytes(p, infoHash, BT_HASH_SIZE);
+    serializeInfo(p);
 
     HANDLE file = CreateFileA(torrentPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, NULL);
@@ -418,40 +373,31 @@ bool TorrentInfo::load(const char* torrentPath)
     Reader r = { buffer, size };
     char magic[BT_TORRENT_MAGIC_LEN];
     uint32_t version = 0;
-    uint16_t port = 0, hostLength = 0, nameLength = 0;
-    char host[BT_MAX_HOST_LEN];
-    char fileName[BT_MAX_NAME_LEN];
+    uint8_t storedHash[BT_HASH_SIZE];
+    uint16_t nameLength = 0;
+    char name[BT_MAX_NAME_LEN];
     uint64_t total = 0;
     uint32_t psize = 0, count = 0;
     const char* error = nullptr;
-    size_t infoStart = 0;
 
     if (!r.bytes(magic, sizeof(magic)) || memcmp(magic, BT_TORRENT_MAGIC, BT_TORRENT_MAGIC_LEN) != 0)
         error = "not a BeerTorrent file";
     else if (!r.u32(version) || version != BT_TORRENT_VERSION)
         error = "unsupported torrent version";
-    else if (!r.u16(port) || port == 0)
-        error = "invalid tracker port";
-    else if (!r.u16(hostLength) || hostLength == 0 || hostLength > BT_MAX_HOST_LEN ||
-             !r.bytes(host, hostLength) || !isValidHost(host, hostLength))
-        error = "invalid tracker host";
-    else
-    {
-        infoStart = size - r.left;
-
-        if (!r.u16(nameLength) || nameLength == 0 || nameLength > BT_MAX_NAME_LEN ||
-            !r.bytes(fileName, nameLength) || !isValidName(fileName, nameLength))
-            error = "invalid file name";
-        else if (!r.u64(total) || total == 0)
-            error = "invalid file size";
-        else if (!r.u32(psize) || psize < BT_MIN_PIECE_SIZE || psize > BT_MAX_PIECE_SIZE)
-            error = "invalid piece size";
-        else if (!r.u32(count) || count == 0 || count > BT_MAX_PIECE_COUNT ||
-                 count != (total + psize - 1) / psize)
-            error = "invalid piece count";
-        else if (r.left != (size_t)count * BT_HASH_SIZE)
-            error = "piece hashes have wrong length";
-    }
+    else if (!r.bytes(storedHash, BT_HASH_SIZE))
+        error = "torrent file is truncated";
+    else if (!r.u16(nameLength) || nameLength == 0 || nameLength > BT_MAX_NAME_LEN ||
+             !r.bytes(name, nameLength) || !isValidName(name, nameLength))
+        error = "invalid file name";
+    else if (!r.u64(total) || total == 0)
+        error = "invalid file size";
+    else if (!r.u32(psize) || psize < BT_MIN_PIECE_SIZE || psize > BT_MAX_PIECE_SIZE)
+        error = "invalid piece size";
+    else if (!r.u32(count) || count == 0 || count > BT_MAX_PIECE_COUNT ||
+             count != (total + psize - 1) / psize)
+        error = "invalid piece count";
+    else if (r.left != (size_t)count * BT_HASH_SIZE)
+        error = "piece hashes have wrong length";
 
     if (error != nullptr)
     {
@@ -459,30 +405,31 @@ bool TorrentInfo::load(const char* torrentPath)
         return fail(error);
     }
 
-    name = copyString(fileName, nameLength);
-    trackerHost = copyString(host, hostLength);
-    pieceHashes = (uint8_t*)malloc((size_t)count * BT_HASH_SIZE);
-    if (name == nullptr || trackerHost == nullptr || pieceHashes == nullptr)
+    pieceHash = (uint8_t (*)[BT_HASH_SIZE])malloc((size_t)count * BT_HASH_SIZE);
+    if (pieceHash == nullptr)
     {
         free(buffer);
-        clear();
         return fail("out of memory");
     }
 
-    memcpy(pieceHashes, r.p, (size_t)count * BT_HASH_SIZE);
+    memcpy(pieceHash, r.p, (size_t)count * BT_HASH_SIZE);
+    memcpy(fileName, name, nameLength);
+    fileName[nameLength] = '\0';
     fileSize = total;
     pieceSize = psize;
     pieceCount = count;
-    trackerPort = port;
-
-    // hash the info part exactly as it is stored in the file
-    bool hashOk = Sha1::hash(buffer + infoStart, size - infoStart, infoHash);
     free(buffer);
 
-    if (!hashOk)
+    // the stored infoHash must match the info part, otherwise the file was changed
+    if (!computeInfoHash(infoHash))
     {
         clear();
         return fail("SHA-1 failed");
+    }
+    if (!Sha1::equal(infoHash, storedHash))
+    {
+        clear();
+        return fail("infoHash does not match, torrent file is corrupted");
     }
     return true;
 }
@@ -491,12 +438,12 @@ bool TorrentInfo::load(const char* torrentPath)
 
 bool TorrentInfo::isValid() const
 {
-    return pieceHashes != nullptr;
+    return pieceHash != nullptr;
 }
 
 const char* TorrentInfo::getName() const
 {
-    return name;
+    return fileName;
 }
 
 uint64_t TorrentInfo::getFileSize() const
@@ -532,22 +479,12 @@ const uint8_t* TorrentInfo::getPieceHash(uint32_t index) const
 {
     if (index >= pieceCount)
         return nullptr;
-    return pieceHashes + (size_t)index * BT_HASH_SIZE;
+    return pieceHash[index];
 }
 
 const uint8_t* TorrentInfo::getInfoHash() const
 {
     return infoHash;
-}
-
-const char* TorrentInfo::getTrackerHost() const
-{
-    return trackerHost;
-}
-
-uint16_t TorrentInfo::getTrackerPort() const
-{
-    return trackerPort;
 }
 
 bool TorrentInfo::verifyPiece(uint32_t index, const void* data, size_t length) const

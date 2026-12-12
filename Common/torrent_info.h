@@ -9,19 +9,18 @@
 //  --- header ---
 //      char[4]   magic            "BTOR"
 //      uint32    version          BT_TORRENT_VERSION
-//      uint16    trackerPort
-//      uint16    trackerHostLen   1..BT_MAX_HOST_LEN
-//      char[]    trackerHost      no '\0'
-//  --- info (infoHash = SHA-1 of everything from here to end of file) ---
+//      uint8[20] infoHash         SHA-1 of the info part below (the file ID)
+//  --- info ---
 //      uint16    nameLen          1..BT_MAX_NAME_LEN
-//      char[]    name             file name only, no path, no '\0'
+//      char[]    fileName         file name only, no path, no '\0'
 //      uint64    fileSize         > 0
 //      uint32    pieceSize        BT_MIN_PIECE_SIZE..BT_MAX_PIECE_SIZE
 //      uint32    pieceCount       ceil(fileSize / pieceSize)
-//      uint8[]   pieceHashes      pieceCount * BT_HASH_SIZE
+//      uint8[]   pieceHash        pieceCount * BT_HASH_SIZE
 //
-//  The tracker address is outside the info part, so changing the tracker
-//  does not change the infoHash (same as real BitTorrent).
+//  load() recomputes the infoHash and rejects the file if it does not match.
+//  The tracker address is not part of the torrent; the peer gets it from
+//  the command line.
 // =====================================================================
 
 #define BT_TORRENT_MAGIC        "BTOR"
@@ -32,7 +31,6 @@
 #define BT_MIN_PIECE_SIZE       (16 * 1024)
 #define BT_MAX_PIECE_COUNT      (1u << 22)          // 4M pieces -> 80 MB of hashes
 #define BT_MAX_NAME_LEN         255
-#define BT_MAX_HOST_LEN         255
 
 class TorrentInfo
 {
@@ -43,9 +41,8 @@ public:
     TorrentInfo(const TorrentInfo&) = delete;
     TorrentInfo& operator=(const TorrentInfo&) = delete;
 
-    // Reads the whole file, hashes every piece and computes the infoHash.
-    bool createFromFile(const char* filePath, const char* trackerHost, uint16_t trackerPort,
-                        uint32_t pieceSize = BT_DEFAULT_PIECE_SIZE);
+    // Seeder: reads the whole file, hashes every piece and computes the infoHash.
+    bool createFromFile(const char* filePath, uint32_t pieceSize = BT_DEFAULT_PIECE_SIZE);
 
     bool save(const char* torrentPath) const;
     bool load(const char* torrentPath);
@@ -61,8 +58,6 @@ public:
     uint64_t       getPieceOffset(uint32_t index) const;    // offset of the piece in the file
     const uint8_t* getPieceHash(uint32_t index) const;      // nullptr if index is out of range
     const uint8_t* getInfoHash() const;
-    const char*    getTrackerHost() const;
-    uint16_t       getTrackerPort() const;
 
     // true if data has the right length and its SHA-1 matches the piece hash
     bool verifyPiece(uint32_t index, const void* data, size_t length) const;
@@ -71,20 +66,18 @@ public:
     const char* getLastError() const;
 
 private:
-    size_t infoOffset() const;
-    size_t serializedSize() const;
-    void serialize(uint8_t* out) const;
-    bool computeInfoHash();
+    size_t infoSize() const;
+    void serializeInfo(uint8_t* out) const;
+    bool computeInfoHash(uint8_t out[BT_HASH_SIZE]) const;
     bool fail(const char* message) const;
 
-    char*    name;
+    // same fields as in the design document
+    uint8_t  infoHash[BT_HASH_SIZE];
+    char     fileName[BT_MAX_NAME_LEN + 1];
     uint64_t fileSize;
     uint32_t pieceSize;
     uint32_t pieceCount;
-    uint8_t* pieceHashes;
-    uint8_t  infoHash[BT_HASH_SIZE];
-    char*    trackerHost;
-    uint16_t trackerPort;
+    uint8_t  (*pieceHash)[BT_HASH_SIZE];
 
     mutable const char* lastError;
 };

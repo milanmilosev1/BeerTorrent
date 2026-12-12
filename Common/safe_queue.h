@@ -1,6 +1,6 @@
 #pragma once
 #include <windows.h>
-#include <climits>
+#include <limits.h>
 #include "queue.h"
 
 template <typename T>

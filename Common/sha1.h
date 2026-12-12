@@ -36,6 +36,10 @@ public:
     static bool equal(const uint8_t* a, const uint8_t* b);
     static void toHex(const uint8_t* hash, char out[BT_HASH_SIZE * 2 + 1]);
 
+    // Closes the shared BCrypt provider. Call once, at the very end of main,
+    // after all threads are stopped; SHA-1 cannot be used after that.
+    static void shutdown();
+
 private:
     BCRYPT_HASH_HANDLE handle;
     bool finished;

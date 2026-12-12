@@ -4,25 +4,24 @@
 // =====================================================================
 //  BeerTorrent protokol
 //
-//  Svaka poruka (peer <-> peer i peer <-> tracker) ima isti oblik:
-//      [MessageHeader][payload od header.length bajtova]
+//  Svaka poruka (peer <-> tracker i peer <-> peer) ima isti oblik:
+//      [MsgHeader][telo od header.length bajtova]
 //
+//  - Primalac uvek prvo procita zaglavlje (5 bajtova), pa zatim tacno
+//    header.length bajtova tela. TCP je stream: poruka se ne sme citati
+//    jednim recv, nego u petlji dok ne stigne ceo broj bajtova.
 //  - Svi visebajtni brojevi idu preko mreze u NETWORK byte order-u
 //    (htonl/htons pri slanju, ntohl/ntohs pri prijemu).
 //  - Strukture su spakovane (pack 1), pa se mogu slati direktno
 //    preko send/recv posle konverzije polja.
-//  - Jedan REQUEST trazi ceo deo (piece), ne blok unutar dela.
 // =====================================================================
 
 // ---------- konstante ----------
 
 #define BT_HASH_SIZE            20                  // SHA-1
 #define BT_PEER_ID_SIZE         20
-#define BT_PROTOCOL_NAME        "BeerTorrent"
-#define BT_PROTOCOL_NAME_LEN    11                  // bez '\0'
-
-#define BT_MAX_PIECE_SIZE       (1024 * 1024)       // gornja granica za PIECE payload
-#define BT_MAX_PEERS_IN_LIST    50                  // max peer-ova u jednom PEER_LIST odgovoru
+#define BT_MAX_PIECE_SIZE       (1024 * 1024)       // gornja granica za duzinu u PIECE
+#define BT_MAX_PEERS_IN_LIST    50                  // N: najvise peer-ova u jednoj listi
 
 #define BT_DEFAULT_TRACKER_PORT 6000
 
@@ -30,114 +29,127 @@
 
 enum MessageType : uint8_t
 {
+    // peer -> tracker (i odgovori tracker-a)
+    MSG_REGISTER    = 1,    // RegisterMsg + bitfield          -> MSG_REGISTER_OK
+    MSG_REGISTER_OK = 2,    // tracker -> peer: lista peer-ova (PeerListHeader + ...)
+    MSG_ANNOUNCE    = 3,    // AnnounceMsg (periodicno, "ziv sam") -> MSG_PEER_LIST (novi peer-ovi)
+    MSG_GET_PEERS   = 4,    // GetPeersMsg                     -> MSG_PEER_LIST (najvise N)
+    MSG_PEER_LIST   = 5,    // tracker -> peer: PeerListHeader + count * (PeerInfo + bitfield)
+    MSG_UNREGISTER  = 6,    // UnregisterMsg (peer napusta torrent), bez odgovora
+
+    // HAVE postoji u oba protokola, sa razlicitim telom:
+    //   peer -> tracker: HaveMsg      (infoHash, peerId, indeks)
+    //   peer -> peer:    PeerHaveMsg  (indeks)
+    MSG_HAVE        = 7,
+
     // peer <-> peer
-    MSG_HANDSHAKE   = 1,    // HandshakeMsg (obe strane salju, prva poruka na konekciji)
-    MSG_BITFIELD    = 2,    // payload: BT_BITFIELD_SIZE(pieceCount) bajtova
-    MSG_REQUEST     = 3,    // RequestMsg
-    MSG_PIECE       = 4,    // PieceMsgHeader + dataLength bajtova podataka
-    MSG_REJECT      = 5,    // RejectMsg
-
-    // peer <-> tracker
-    MSG_ANNOUNCE    = 20,   // peer -> tracker: AnnounceMsg (prijava na torrent)
-    MSG_PEER_LIST   = 21,   // tracker -> peer: PeerListMsgHeader + count * PeerAddress
-    MSG_HAVE        = 22,   // peer -> tracker: HaveMsg (peer je skinuo i proverio deo)
-    MSG_LEAVE       = 23,   // peer -> tracker: LeaveMsg (peer napusta torrent)
-};
-
-enum RejectReason : uint8_t
-{
-    REJECT_NOT_AVAILABLE = 1,   // nemam taj deo
-    REJECT_NO_SLOTS      = 2,   // svi upload slotovi su zauzeti
-    REJECT_BAD_REQUEST   = 3,   // neispravan indeks ili poruka
+    MSG_HANDSHAKE   = 10,   // HandshakeMsg, prva poruka; zatvoriti konekciju ako se infoHash ne poklapa
+    MSG_BITFIELD    = 11,   // telo: BT_BITFIELD_SIZE(pieceCount) bajtova
+    MSG_REQUEST     = 12,   // RequestMsg (ceo deo ili blok dela)
+    MSG_PIECE       = 13,   // PieceMsgHeader + length bajtova podataka
+    MSG_REJECT      = 14,   // RejectMsg (nema deo ili nema slobodan upload slot)
 };
 
 #pragma pack(push, 1)
 
 // ---------- zaglavlje ----------
 
-struct MessageHeader
+struct MsgHeader
 {
-    uint32_t length;        // broj bajtova payload-a POSLE zaglavlja
     uint8_t  type;          // MessageType
+    uint32_t length;        // duzina tela poruke u bajtovima (network byte order)
+};
+
+// ---------- peer -> tracker ----------
+
+struct RegisterMsg          // posle ide bitfield peer-a (ostatak tela)
+{
+    uint8_t  infoHash[BT_HASH_SIZE];
+    uint8_t  peerId[BT_PEER_ID_SIZE];
+    uint32_t ip;            // IPv4, network byte order (kao in_addr.s_addr)
+    uint16_t port;          // port na kome peer prima konekcije drugih peer-ova
+};
+
+struct TrackerPeerMsg       // telo za ANNOUNCE, GET_PEERS i UNREGISTER
+{
+    uint8_t infoHash[BT_HASH_SIZE];
+    uint8_t peerId[BT_PEER_ID_SIZE];
+};
+
+typedef TrackerPeerMsg AnnounceMsg;
+typedef TrackerPeerMsg GetPeersMsg;
+typedef TrackerPeerMsg UnregisterMsg;
+
+struct HaveMsg              // peer -> tracker
+{
+    uint8_t  infoHash[BT_HASH_SIZE];
+    uint8_t  peerId[BT_PEER_ID_SIZE];
+    uint32_t pieceIndex;
+};
+
+// ---------- tracker -> peer (REGISTER_OK i PEER_LIST) ----------
+
+struct PeerListHeader       // posle ide count * (PeerInfo + bitfieldLength bajtova bitfield-a)
+{
+    uint16_t count;             // <= BT_MAX_PEERS_IN_LIST
+    uint32_t bitfieldLength;    // isti za sve peer-ove jednog torrenta
+};
+
+struct PeerInfo
+{
+    uint32_t ip;            // IPv4, network byte order
+    uint16_t port;          // network byte order
 };
 
 // ---------- peer <-> peer ----------
 
 struct HandshakeMsg
 {
-    char    protocol[BT_PROTOCOL_NAME_LEN];     // "BeerTorrent", bez '\0'
-    uint8_t infoHash[BT_HASH_SIZE];             // SHA-1 info dela .torrent fajla
+    uint8_t infoHash[BT_HASH_SIZE];
     uint8_t peerId[BT_PEER_ID_SIZE];
 };
 
-// MSG_BITFIELD: payload je niz bajtova; bit 7 (MSB) prvog bajta = deo 0.
-// Visak bitova u poslednjem bajtu mora biti 0.
+// MSG_BITFIELD: bit 7 (MSB) prvog bajta = deo 0. Visak bitova u poslednjem bajtu mora biti 0.
 
 struct RequestMsg
 {
     uint32_t pieceIndex;
+    uint32_t offset;        // offset unutar dela (0 za ceo deo)
+    uint32_t length;        // <= BT_MAX_PIECE_SIZE
 };
 
-struct PieceMsgHeader
+struct PieceMsgHeader       // posle ide length bajtova podataka
 {
     uint32_t pieceIndex;
-    uint32_t dataLength;    // <= BT_MAX_PIECE_SIZE, posle ide dataLength bajtova
+    uint32_t offset;
+    uint32_t length;
 };
 
 struct RejectMsg
 {
     uint32_t pieceIndex;
-    uint8_t  reason;        // RejectReason
 };
 
-// ---------- peer <-> tracker ----------
-
-struct PeerAddress
+struct PeerHaveMsg          // peer -> peer
 {
-    uint32_t ip;            // IPv4, network byte order (kao in_addr.s_addr)
-    uint16_t port;          // listen port peer-a, network byte order
-};
-
-struct AnnounceMsg
-{
-    uint8_t  infoHash[BT_HASH_SIZE];
-    uint8_t  peerId[BT_PEER_ID_SIZE];
-    uint16_t listenPort;    // port na kome peer prima konekcije drugih peer-ova
-    uint8_t  isSeeder;      // 1 ako peer ima ceo fajl
-};
-
-struct PeerListMsgHeader
-{
-    uint16_t count;         // <= BT_MAX_PEERS_IN_LIST, posle ide count * PeerAddress
-};
-
-struct HaveMsg
-{
-    uint8_t  infoHash[BT_HASH_SIZE];
-    uint8_t  peerId[BT_PEER_ID_SIZE];
     uint32_t pieceIndex;
-};
-
-struct LeaveMsg
-{
-    uint8_t infoHash[BT_HASH_SIZE];
-    uint8_t peerId[BT_PEER_ID_SIZE];
 };
 
 #pragma pack(pop)
 
 // ---------- provere velicina (da se pack ne pokvari slucajno) ----------
 
-static_assert(sizeof(MessageHeader)     == 5,  "MessageHeader size");
-static_assert(sizeof(HandshakeMsg)      == 51, "HandshakeMsg size");
-static_assert(sizeof(RequestMsg)        == 4,  "RequestMsg size");
-static_assert(sizeof(PieceMsgHeader)    == 8,  "PieceMsgHeader size");
-static_assert(sizeof(RejectMsg)         == 5,  "RejectMsg size");
-static_assert(sizeof(PeerAddress)       == 6,  "PeerAddress size");
-static_assert(sizeof(AnnounceMsg)       == 43, "AnnounceMsg size");
-static_assert(sizeof(PeerListMsgHeader) == 2,  "PeerListMsgHeader size");
-static_assert(sizeof(HaveMsg)           == 44, "HaveMsg size");
-static_assert(sizeof(LeaveMsg)          == 40, "LeaveMsg size");
+static_assert(sizeof(MsgHeader)      == 5,  "MsgHeader size");
+static_assert(sizeof(RegisterMsg)    == 46, "RegisterMsg size");
+static_assert(sizeof(TrackerPeerMsg) == 40, "TrackerPeerMsg size");
+static_assert(sizeof(HaveMsg)        == 44, "HaveMsg size");
+static_assert(sizeof(PeerListHeader) == 6,  "PeerListHeader size");
+static_assert(sizeof(PeerInfo)       == 6,  "PeerInfo size");
+static_assert(sizeof(HandshakeMsg)   == 40, "HandshakeMsg size");
+static_assert(sizeof(RequestMsg)     == 12, "RequestMsg size");
+static_assert(sizeof(PieceMsgHeader) == 12, "PieceMsgHeader size");
+static_assert(sizeof(RejectMsg)      == 4,  "RejectMsg size");
+static_assert(sizeof(PeerHaveMsg)    == 4,  "PeerHaveMsg size");
 
 // ---------- pomocne funkcije ----------
 
