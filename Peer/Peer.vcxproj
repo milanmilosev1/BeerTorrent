@@ -144,6 +144,10 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="Peer.cpp" />
+    <ClCompile Include="piece_manager.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="piece_manager.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Common\Common.vcxproj">

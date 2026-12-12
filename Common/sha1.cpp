@@ -1,26 +1,28 @@
 #include "pch.h"
 #include "sha1.h"
-#include <cstring>
+#include <string.h>
 
 #pragma comment(lib, "bcrypt.lib")
 
 namespace
 {
-    BCRYPT_ALG_HANDLE openProvider()
+    // Opened once and shared by all threads (algorithm handles are thread safe).
+    // InitOnceExecuteOnce guarantees that only one thread opens it.
+    // Intentionally never closed: it lives until the process exits.
+    INIT_ONCE providerOnce = INIT_ONCE_STATIC_INIT;
+    BCRYPT_ALG_HANDLE providerHandle = NULL;
+
+    BOOL CALLBACK openProvider(PINIT_ONCE, PVOID, PVOID*)
     {
-        BCRYPT_ALG_HANDLE alg = NULL;
-        if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA1_ALGORITHM, NULL, 0)))
-            return NULL;
-        return alg;
+        if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&providerHandle, BCRYPT_SHA1_ALGORITHM, NULL, 0)))
+            providerHandle = NULL;
+        return TRUE;
     }
 
-    // Opened once and shared by all threads (algorithm handles are thread safe).
-    // Function-local static initialization is thread safe since C++11.
-    // Intentionally never closed: it lives until the process exits.
     BCRYPT_ALG_HANDLE provider()
     {
-        static BCRYPT_ALG_HANDLE alg = openProvider();
-        return alg;
+        InitOnceExecuteOnce(&providerOnce, openProvider, NULL, NULL);
+        return providerHandle;
     }
 }
 

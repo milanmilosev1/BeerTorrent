@@ -1,8 +1,8 @@
 #pragma once
 #include <windows.h>
 #include <bcrypt.h>
-#include <cstddef>
-#include <cstdint>
+#include <stddef.h>
+#include <stdint.h>
 #include "protocol.h"
 
 // SHA-1 over Windows CNG (BCrypt).
