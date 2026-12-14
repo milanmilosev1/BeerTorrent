@@ -2,6 +2,7 @@
 #include "piece_manager.h"
 #include "torrent_info.h"
 #include "file_io.h"
+#include <winioctl.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -55,6 +56,13 @@ bool PieceWriter::start(const TorrentInfo& t, const char* filePath, PieceManager
     }
     if ((uint64_t)size.QuadPart != t.getFileSize())
     {
+        // Sparse file: without it NTFS fills the file with zeros up to the
+        // offset of the first write, and since pieces arrive in random order
+        // (rarest first) that is most of the file before the first real data.
+        // Not every file system supports it (FAT32), so failure is ignored.
+        DWORD returned = 0;
+        DeviceIoControl(file, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &returned, NULL);
+
         LARGE_INTEGER target;
         target.QuadPart = (LONGLONG)t.getFileSize();
         if (!SetFilePointerEx(file, target, NULL, FILE_BEGIN) || !SetEndOfFile(file))
@@ -136,6 +144,11 @@ void PieceWriter::run()
             InterlockedIncrement(&errors);
         }
     }
+}
+
+uint32_t PieceWriter::getPendingCount() const
+{
+    return buffer != nullptr ? (uint32_t)buffer->size() : 0;
 }
 
 bool PieceWriter::isRunning() const

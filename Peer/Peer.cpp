@@ -386,6 +386,24 @@ namespace
             }
         }
 
+        // Shuffle the candidates (except the first one, usually the seeder), so that
+        // every peer does not connect to the same few leechers from the same list.
+        {
+            LARGE_INTEGER counter;
+            QueryPerformanceCounter(&counter);
+            uint64_t x = (uint64_t)counter.QuadPart ^ ((uint64_t)GetCurrentProcessId() << 32) ^ 0x9E3779B97F4A7C15ull;
+            for (int i = candidateCount - 1; i > 1; --i)
+            {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                int j = 1 + (int)(x % (uint64_t)i);     // 1..i
+                PeerInfo tmp = candidates[i];
+                candidates[i] = candidates[j];
+                candidates[j] = tmp;
+            }
+        }
+
         TorrentInfo torrent;
         if (!torrent.load(argv[2]))
         {
