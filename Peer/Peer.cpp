@@ -506,8 +506,11 @@ namespace
 int main(int argc, char* argv[])
 {
 #ifdef _DEBUG
-    // memory leak test: unfreed CRT blocks are printed to the Output window at exit
+    // memory leak test: unfreed CRT blocks are printed at exit to the Output window
+    // (when started from Visual Studio) and to stderr (for tests\memory_test.ps1)
     _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_LEAK_CHECK_DF);
+    _CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_DEBUG | _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_WARN, _CRTDBG_FILE_STDERR);
 #endif
 
     int result = 1;
