@@ -12,6 +12,9 @@ class TorrentInfo;
 class PieceManager;
 
 #define BT_WRITE_BUFFER_INITIAL 16      // initial capacity, the buffer grows when needed
+#ifndef BT_MAX_PENDING_WRITES
+#define BT_MAX_PENDING_WRITES   32      // download workers wait while this many pieces wait for TW
+#endif
 
 // Element of the ring buffer towards TW: one verified piece
 struct PieceBuffer
@@ -55,6 +58,7 @@ public:
     void stop();
 
     bool     isRunning() const;
+    uint32_t getPendingCount() const;   // verified pieces still waiting to be written
     uint32_t getWrittenCount() const;
     uint32_t getErrorCount() const;
 

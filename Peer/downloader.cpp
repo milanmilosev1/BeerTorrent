@@ -262,6 +262,16 @@ Downloader::Result Downloader::download(const PeerInfo& peer)
     idleSince = 0;
     while (!isStopping() && !pieces->isComplete())
     {
+        // Do not download faster than TW can write. The ring buffer can grow,
+        // but without this a fast network and a slow disk would keep most of
+        // the file in memory (and the piece would not be shared with other
+        // peers until it is on disk anyway).
+        if (writer->getPendingCount() >= BT_MAX_PENDING_WRITES)
+        {
+            WaitForSingleObject(stopEvent, 10);
+            continue;
+        }
+
         if (!pieces->pickRarest(peerBitfield, bitfieldSize, index))
         {
             // the peer has nothing we need right now: wait for its HAVE for a while
