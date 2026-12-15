@@ -13,6 +13,9 @@ struct PeerEntry
 {
     PeerInfo address;           // where other peers connect to (network byte order)
     uint8_t* bitfield;          // malloc'ed, TorrentEntry::bitfieldLength bytes
+    ULONGLONG lastAnnounce;     // GetTickCount64 of the last REGISTER or ANNOUNCE (for TCL)
+    uint64_t registeredSeq;     // number of its last REGISTER, grows with every registration
+    uint64_t knownSeq;          // it was already told about registrations up to this one
 };
 
 // One torrent (value in the infoHash -> TorrentEntry map)
@@ -32,6 +35,9 @@ struct TorrentEntry
 //
 // The maps store pointers and HashMap does not free them: entries are freed only
 // by destroyPeer / destroyTorrent. A torrent exists while it has at least one peer.
+//
+// Time is passed in as a parameter (GetTickCount64), so expiry can be tested
+// without waiting.
 class PeerRegistry
 {
 public:
@@ -46,7 +52,8 @@ public:
     // (the process was restarted and has a new peerId).
     // false: bad address or bitfield length (it must match the rest of the torrent)
     bool registerPeer(const uint8_t infoHash[BT_HASH_SIZE], const uint8_t peerId[BT_PEER_ID_SIZE],
-                      const PeerInfo& address, const uint8_t* bitfield, uint32_t bitfieldLength);
+                      const PeerInfo& address, const uint8_t* bitfield, uint32_t bitfieldLength,
+                      ULONGLONG now);
 
     // UNREGISTER. false: unknown peer
     bool unregisterPeer(const uint8_t infoHash[BT_HASH_SIZE], const uint8_t peerId[BT_PEER_ID_SIZE]);
@@ -54,6 +61,22 @@ public:
     // HAVE (pieceIndex in host byte order). false: unknown peer or index out of range
     bool addPiece(const uint8_t infoHash[BT_HASH_SIZE], const uint8_t peerId[BT_PEER_ID_SIZE],
                   uint32_t pieceIndex);
+
+    // GET_PEERS, and the list in REGISTER_OK: the other peers of the torrent. If there
+    // are more than BT_MAX_PEERS_IN_LIST, a random selection.
+    // body: ready to send (PeerListHeader + entries, network byte order), the caller
+    // frees it with free. An empty list is also a valid body.
+    // false: unknown peer (or out of memory), body is nullptr
+    bool getPeers(const uint8_t infoHash[BT_HASH_SIZE], const uint8_t peerId[BT_PEER_ID_SIZE],
+                  uint8_t** body, uint32_t& bodyLength);
+
+    // ANNOUNCE: the peer is alive. Same as getPeers, but only peers that registered
+    // since the last list this peer got.
+    bool announce(const uint8_t infoHash[BT_HASH_SIZE], const uint8_t peerId[BT_PEER_ID_SIZE],
+                  ULONGLONG now, uint8_t** body, uint32_t& bodyLength);
+
+    // TCL: removes peers that did not announce for longer than timeoutMs, returns how many
+    uint32_t removeExpired(ULONGLONG now, DWORD timeoutMs);
 
     void clear();
 
@@ -65,6 +88,10 @@ private:
     TorrentEntry* findTorrent(const uint8_t* infoHash);
     PeerEntry* findPeer(const uint8_t* infoHash, const uint8_t* peerId);
     void removeSameAddress(TorrentEntry* torrent, const uint8_t* peerId, const PeerInfo& address);
+    bool removePeer(const uint8_t* infoHash, const uint8_t* peerId);
+    bool buildPeerList(TorrentEntry* torrent, PeerEntry* requester, bool onlyNew,
+                       uint8_t** body, uint32_t& bodyLength);
+    uint32_t nextRandom();
 
     static void destroyPeer(PeerEntry* peer);
     static void destroyTorrent(TorrentEntry* torrent);      // with all its peers
@@ -72,4 +99,6 @@ private:
     mutable CRITICAL_SECTION cs;
     HashMap<TorrentEntry*> torrents;
     size_t peerCount;
+    uint64_t lastSeq;           // registrations so far
+    uint32_t randomState;
 };

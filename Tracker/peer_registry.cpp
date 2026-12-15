@@ -1,13 +1,17 @@
 #include "peer_registry.h"
 #include "torrent_info.h"
+#include "net.h"
+#include "list.h"
 #include <stdlib.h>
 #include <string.h>
+
+#pragma comment(lib, "ws2_32.lib")      // htons, htonl
 
 static_assert(HashMap<PeerEntry*>::MAX_KEY_LENGTH == BT_PEER_ID_SIZE, "peerId is the HashMap key");
 static_assert(HashMap<TorrentEntry*>::MAX_KEY_LENGTH == BT_HASH_SIZE, "infoHash is the HashMap key");
 
 PeerRegistry::PeerRegistry()
-    : torrents(16), peerCount(0)
+    : torrents(16), peerCount(0), lastSeq(0), randomState((uint32_t)GetTickCount64() | 1)
 {
     InitializeCriticalSection(&cs);
 }
@@ -88,7 +92,8 @@ void PeerRegistry::removeSameAddress(TorrentEntry* torrent, const uint8_t* peerI
 }
 
 bool PeerRegistry::registerPeer(const uint8_t infoHash[BT_HASH_SIZE], const uint8_t peerId[BT_PEER_ID_SIZE],
-                                const PeerInfo& address, const uint8_t* bitfield, uint32_t bitfieldLength)
+                                const PeerInfo& address, const uint8_t* bitfield, uint32_t bitfieldLength,
+                                ULONGLONG now)
 {
     if (address.ip == 0 || address.port == 0 || bitfield == nullptr ||
         bitfieldLength == 0 || bitfieldLength > BT_BITFIELD_SIZE(BT_MAX_PIECE_COUNT))
@@ -119,48 +124,93 @@ bool PeerRegistry::registerPeer(const uint8_t infoHash[BT_HASH_SIZE], const uint
     removeSameAddress(torrent, peerId, address);
 
     PeerEntry** found = torrent->peers.find(peerId);
+    PeerEntry* peer;
     if (found != nullptr)
     {
-        free((*found)->bitfield);
-        (*found)->address = address;
-        (*found)->bitfield = copy;
+        peer = *found;
+        free(peer->bitfield);
     }
     else
     {
-        PeerEntry* peer = new PeerEntry();
-        peer->address = address;
-        peer->bitfield = copy;
+        peer = new PeerEntry();
         torrent->peers.put(peerId, peer);
         ++peerCount;
     }
+    peer->address = address;
+    peer->bitfield = copy;
+    peer->lastAnnounce = now;
+    peer->registeredSeq = ++lastSeq;    // also when updated: others hear about the new address
+    peer->knownSeq = 0;                 // not told about anyone yet
 
     LeaveCriticalSection(&cs);
     return true;
 }
 
-// ---------- UNREGISTER ----------
+// ---------- UNREGISTER and expired peers ----------
+
+// Removes the peer, and the torrent if that was its last peer.
+bool PeerRegistry::removePeer(const uint8_t* infoHash, const uint8_t* peerId)
+{
+    PeerEntry* peer = findPeer(infoHash, peerId);
+    if (peer == nullptr)
+        return false;
+
+    TorrentEntry* torrent = findTorrent(infoHash);
+    torrent->peers.remove(peerId);
+    destroyPeer(peer);
+    --peerCount;
+
+    if (torrent->peers.empty())
+    {
+        torrents.remove(infoHash);
+        destroyTorrent(torrent);
+    }
+    return true;
+}
 
 bool PeerRegistry::unregisterPeer(const uint8_t infoHash[BT_HASH_SIZE], const uint8_t peerId[BT_PEER_ID_SIZE])
 {
     EnterCriticalSection(&cs);
+    bool removed = removePeer(infoHash, peerId);
+    LeaveCriticalSection(&cs);
+    return removed;
+}
 
-    PeerEntry* peer = findPeer(infoHash, peerId);
-    if (peer != nullptr)
+uint32_t PeerRegistry::removeExpired(ULONGLONG now, DWORD timeoutMs)
+{
+    struct ExpiredPeer
     {
-        TorrentEntry* torrent = findTorrent(infoHash);
-        torrent->peers.remove(peerId);
-        destroyPeer(peer);
-        --peerCount;
+        uint8_t infoHash[BT_HASH_SIZE];
+        uint8_t peerId[BT_PEER_ID_SIZE];
+    };
+    List<ExpiredPeer> expired;
+    uint32_t removed = 0;
 
-        if (torrent->peers.empty())
+    EnterCriticalSection(&cs);
+
+    // first collect the keys, the maps must not change during for_each
+    torrents.for_each([&](const uint8_t* infoHash, TorrentEntry*& torrent)
+    {
+        torrent->peers.for_each([&](const uint8_t* peerId, PeerEntry*& peer)
         {
-            torrents.remove(infoHash);
-            destroyTorrent(torrent);
-        }
-    }
+            // a peer can announce after the caller read the time: then lastAnnounce > now
+            if (now > peer->lastAnnounce && now - peer->lastAnnounce > timeoutMs)
+            {
+                ExpiredPeer key;
+                memcpy(key.infoHash, infoHash, BT_HASH_SIZE);
+                memcpy(key.peerId, peerId, BT_PEER_ID_SIZE);
+                expired.push_back(key);
+            }
+        });
+    });
+
+    ExpiredPeer key;
+    while (expired.pop_front(key))
+        if (removePeer(key.infoHash, key.peerId))
+            ++removed;
 
     LeaveCriticalSection(&cs);
-    return peer != nullptr;
+    return removed;
 }
 
 // ---------- HAVE ----------
@@ -177,6 +227,94 @@ bool PeerRegistry::addPiece(const uint8_t infoHash[BT_HASH_SIZE], const uint8_t 
     if (ok)
         BT_BitfieldSet(peer->bitfield, pieceIndex);
 
+    LeaveCriticalSection(&cs);
+    return ok;
+}
+
+// ---------- GET_PEERS and ANNOUNCE ----------
+
+uint32_t PeerRegistry::nextRandom()     // xorshift32
+{
+    randomState ^= randomState << 13;
+    randomState ^= randomState >> 17;
+    randomState ^= randomState << 5;
+    return randomState;
+}
+
+bool PeerRegistry::buildPeerList(TorrentEntry* torrent, PeerEntry* requester, bool onlyNew,
+                                 uint8_t** body, uint32_t& bodyLength)
+{
+    // Reservoir sampling: one pass through the map, and every suitable peer has
+    // the same chance to be selected when there are more than the list can hold.
+    PeerEntry* selected[BT_MAX_PEERS_IN_LIST];
+    uint32_t suitable = 0;
+    torrent->peers.for_each([&](const uint8_t*, PeerEntry*& peer)
+    {
+        if (peer == requester || (onlyNew && peer->registeredSeq <= requester->knownSeq))
+            return;
+
+        uint32_t place = suitable < BT_MAX_PEERS_IN_LIST ? suitable : nextRandom() % (suitable + 1);
+        if (place < BT_MAX_PEERS_IN_LIST)
+            selected[place] = peer;
+        ++suitable;
+    });
+    uint32_t count = suitable < BT_MAX_PEERS_IN_LIST ? suitable : BT_MAX_PEERS_IN_LIST;
+
+    uint32_t length = (uint32_t)(sizeof(PeerListHeader) +
+                                 count * (sizeof(PeerInfo) + (size_t)torrent->bitfieldLength));
+    uint8_t* buffer = (uint8_t*)malloc(length);
+    if (buffer == nullptr)
+        return false;
+
+    PeerListHeader header;
+    header.count = htons((uint16_t)count);
+    header.bitfieldLength = htonl(torrent->bitfieldLength);
+    memcpy(buffer, &header, sizeof(header));
+
+    uint8_t* p = buffer + sizeof(header);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        memcpy(p, &selected[i]->address, sizeof(PeerInfo));     // already in network byte order
+        p += sizeof(PeerInfo);
+        memcpy(p, selected[i]->bitfield, torrent->bitfieldLength);
+        p += torrent->bitfieldLength;
+    }
+
+    // Peers that did not fit are not repeated in the next ANNOUNCE; GET_PEERS finds them.
+    requester->knownSeq = lastSeq;
+
+    *body = buffer;
+    bodyLength = length;
+    return true;
+}
+
+bool PeerRegistry::getPeers(const uint8_t infoHash[BT_HASH_SIZE], const uint8_t peerId[BT_PEER_ID_SIZE],
+                            uint8_t** body, uint32_t& bodyLength)
+{
+    *body = nullptr;
+    bodyLength = 0;
+
+    EnterCriticalSection(&cs);
+    PeerEntry* peer = findPeer(infoHash, peerId);
+    bool ok = peer != nullptr && buildPeerList(findTorrent(infoHash), peer, false, body, bodyLength);
+    LeaveCriticalSection(&cs);
+    return ok;
+}
+
+bool PeerRegistry::announce(const uint8_t infoHash[BT_HASH_SIZE], const uint8_t peerId[BT_PEER_ID_SIZE],
+                            ULONGLONG now, uint8_t** body, uint32_t& bodyLength)
+{
+    *body = nullptr;
+    bodyLength = 0;
+
+    EnterCriticalSection(&cs);
+    PeerEntry* peer = findPeer(infoHash, peerId);
+    bool ok = false;
+    if (peer != nullptr)
+    {
+        peer->lastAnnounce = now;
+        ok = buildPeerList(findTorrent(infoHash), peer, true, body, bodyLength);
+    }
     LeaveCriticalSection(&cs);
     return ok;
 }
