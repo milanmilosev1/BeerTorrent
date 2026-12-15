@@ -1,20 +1,78 @@
-﻿// Tracker.cpp : This file contains the 'main' function. Program execution begins and ends there.
-//
+﻿#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _DEBUG
+#include <crtdbg.h>
+#endif
+#include "protocol.h"
 
-#include <iostream>
-
-int main()
+namespace
 {
-    std::cout << "Hello World!\n";
+    void printUsage()
+    {
+        printf("Usage:\n"
+               "  Tracker.exe run [port] [--seconds N]\n"
+               "      starts the tracker (default port %d)\n"
+               "      --seconds: exit after N seconds (for test scripts)\n", BT_DEFAULT_TRACKER_PORT);
+    }
+
+    bool parseNumber(const char* text, unsigned long minValue, unsigned long maxValue, unsigned long& out)
+    {
+        char* end = nullptr;
+        unsigned long value = strtoul(text, &end, 10);
+        if (end == text || *end != '\0' || value < minValue || value > maxValue)
+            return false;
+        out = value;
+        return true;
+    }
+
+    int cmdRun(int argc, char* argv[])
+    {
+        unsigned long port = BT_DEFAULT_TRACKER_PORT;
+        unsigned long seconds = 0;          // 0 = run until stopped
+        bool portGiven = false;
+
+        for (int i = 2; i < argc; ++i)
+        {
+            if (strcmp(argv[i], "--seconds") == 0)
+            {
+                if (i + 1 >= argc || !parseNumber(argv[i + 1], 1, 86400, seconds))
+                {
+                    printf("--seconds needs a number between 1 and 86400\n");
+                    return 1;
+                }
+                ++i;
+            }
+            else if (!portGiven && parseNumber(argv[i], 1, 65535, port))
+                portGiven = true;
+            else
+            {
+                printf("Invalid argument: %s\n", argv[i]);
+                return 1;
+            }
+        }
+
+        // TrackerServer is started here (feature/tracker-server)
+        printf("Tracker server is not implemented yet (port %lu, seconds %lu)\n", port, seconds);
+        return 1;
+    }
 }
 
-// Run program: Ctrl + F5 or Debug > Start Without Debugging menu
-// Debug program: F5 or Debug > Start Debugging menu
+int main(int argc, char* argv[])
+{
+#ifdef _DEBUG
+    // memory leak test: unfreed CRT blocks are printed at exit to the Output window
+    // (when started from Visual Studio) and to stderr (for tests\memory_test.ps1)
+    _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_LEAK_CHECK_DF);
+    _CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_DEBUG | _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_WARN, _CRTDBG_FILE_STDERR);
+#endif
 
-// Tips for Getting Started: 
-//   1. Use the Solution Explorer window to add/manage files
-//   2. Use the Team Explorer window to connect to source control
-//   3. Use the Output window to see build output and other messages
-//   4. Use the Error List window to view errors
-//   5. Go to Project > Add New Item to create new code files, or Project > Add Existing Item to add existing code files to the project
-//   6. In the future, to open this project again, go to File > Open > Project and select the .sln file
+    if (argc >= 2 && strcmp(argv[1], "run") == 0)
+        return cmdRun(argc, argv);
+
+    printUsage();
+    return 1;
+}
