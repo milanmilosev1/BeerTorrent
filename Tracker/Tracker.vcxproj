@@ -146,11 +146,13 @@
     <ClCompile Include="Tracker.cpp" />
     <ClCompile Include="peer_registry.cpp" />
     <ClCompile Include="client_connection.cpp" />
+    <ClCompile Include="tracker_server.cpp" />
     <ClCompile Include="selftest.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="peer_registry.h" />
     <ClInclude Include="client_connection.h" />
+    <ClInclude Include="tracker_server.h" />
     <ClInclude Include="selftest.h" />
   </ItemGroup>
   <ItemGroup>

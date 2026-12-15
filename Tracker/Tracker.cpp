@@ -7,7 +7,10 @@
 #include <crtdbg.h>
 #endif
 #include "protocol.h"
+#include "net.h"
 #include "selftest.h"
+#include "tracker_server.h"
+#include <conio.h>
 
 namespace
 {
@@ -57,9 +60,39 @@ namespace
             }
         }
 
-        // TrackerServer is started here (feature/tracker-server)
-        printf("Tracker server is not implemented yet (port %lu, seconds %lu)\n", port, seconds);
-        return 1;
+        if (!Net_Init())
+        {
+            printf("WSAStartup failed\n");
+            return 1;
+        }
+
+        int result = 1;
+        {
+            TrackerServer server;
+            if (!server.start((uint16_t)port))
+                printf("Cannot listen on port %lu\n", port);
+            else
+            {
+                printf("Tracker on port %lu. Stop with q.\n", port);
+                fflush(stdout);
+
+                ULONGLONG startTime = GetTickCount64();
+                while (seconds == 0 || GetTickCount64() - startTime < (ULONGLONG)seconds * 1000)
+                {
+                    if (_kbhit() && _getch() == 'q')
+                        break;
+                    Sleep(100);
+                }
+
+                printf("Stopping: %u connections, %u requests received\n",
+                       (unsigned)server.getConnectionCount(), (unsigned)server.getRequestCount());
+                server.stop();
+                result = 0;
+            }
+        }
+
+        Net_Cleanup();
+        return result;
     }
 }
 
