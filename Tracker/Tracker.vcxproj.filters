@@ -21,9 +21,15 @@
     <ClCompile Include="peer_registry.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="selftest.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="peer_registry.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="selftest.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>
