@@ -24,6 +24,8 @@
 #define BT_MAX_PEERS_IN_LIST    50                  // N: najvise peer-ova u jednoj listi
 
 #define BT_DEFAULT_TRACKER_PORT 6000
+#define BT_ANNOUNCE_INTERVAL_MS 10000               // na koliko peer salje ANNOUNCE
+#define BT_PEER_TIMEOUT_MS      30000               // tracker brise peer-a koji se ovoliko ne javi
 
 // ---------- tipovi poruka ----------
 

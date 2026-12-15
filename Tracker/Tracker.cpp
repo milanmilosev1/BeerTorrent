@@ -7,6 +7,7 @@
 #include <crtdbg.h>
 #endif
 #include "protocol.h"
+#include "selftest.h"
 
 namespace
 {
@@ -15,7 +16,9 @@ namespace
         printf("Usage:\n"
                "  Tracker.exe run [port] [--seconds N]\n"
                "      starts the tracker (default port %d)\n"
-               "      --seconds: exit after N seconds (for test scripts)\n", BT_DEFAULT_TRACKER_PORT);
+               "      --seconds: exit after N seconds (for test scripts)\n"
+               "  Tracker.exe selftest\n"
+               "      local test of the peer registry (no network)\n", BT_DEFAULT_TRACKER_PORT);
     }
 
     bool parseNumber(const char* text, unsigned long minValue, unsigned long maxValue, unsigned long& out)
@@ -72,6 +75,8 @@ int main(int argc, char* argv[])
 
     if (argc >= 2 && strcmp(argv[1], "run") == 0)
         return cmdRun(argc, argv);
+    if (argc == 2 && strcmp(argv[1], "selftest") == 0)
+        return runSelfTest() ? 0 : 1;
 
     printUsage();
     return 1;
