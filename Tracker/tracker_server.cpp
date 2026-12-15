@@ -1,5 +1,6 @@
 #include "tracker_server.h"
 #include "client_connection.h"
+#include "peer_registry.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -86,8 +87,8 @@ namespace
 }
 
 TrackerServer::TrackerServer()
-    : listenSocket(INVALID_SOCKET), thread(NULL), stopEvent(NULL), requests(nullptr),
-      connectionCount(0), requestCount(0)
+    : registry(nullptr), listenSocket(INVALID_SOCKET), tl(NULL), toz(NULL), stopEvent(NULL),
+      requests(nullptr), pool(nullptr), connectionCount(0), requestCount(0)
 {
 }
 
@@ -96,9 +97,9 @@ TrackerServer::~TrackerServer()
     stop();
 }
 
-bool TrackerServer::start(uint16_t port)
+bool TrackerServer::start(PeerRegistry& peerRegistry, uint16_t port, int workers)
 {
-    if (thread != NULL)
+    if (tl != NULL || workers < 1)
         return false;
 
     listenSocket = Net_Listen(port);
@@ -109,13 +110,18 @@ bool TrackerServer::start(uint16_t port)
     u_long nonBlocking = 1;
     ioctlsocket(listenSocket, FIONBIO, &nonBlocking);
 
+    registry = &peerRegistry;
     connectionCount = 0;
     requestCount = 0;
     requests = new RingBuffer<TrackerRequest>(BT_REQUEST_BUFFER_INITIAL);
+    pool = new ThreadPool(workers);
     stopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
-    if (stopEvent != NULL)
-        thread = CreateThread(NULL, 0, tlThread, this, 0, NULL);
-    if (thread == NULL)
+
+    // TL last, when there is someone to process its requests
+    toz = CreateThread(NULL, 0, tozThread, this, 0, NULL);
+    if (stopEvent != NULL && toz != NULL)
+        tl = CreateThread(NULL, 0, tlThread, this, 0, NULL);
+    if (tl == NULL)
     {
         stop();
         return false;
@@ -129,11 +135,11 @@ void TrackerServer::stop()
         SetEvent(stopEvent);
 
     // 1. TL: no new connections or requests; it releases its connections
-    if (thread != NULL)
+    if (tl != NULL)
     {
-        WaitForSingleObject(thread, INFINITE);
-        CloseHandle(thread);
-        thread = NULL;
+        WaitForSingleObject(tl, INFINITE);
+        CloseHandle(tl);
+        tl = NULL;
     }
     if (listenSocket != INVALID_SOCKET)
     {
@@ -141,11 +147,27 @@ void TrackerServer::stop()
         listenSocket = INVALID_SOCKET;
     }
 
-    // 2. requests that nobody took
+    // 2. TOZ: gives the pool what is left in the ring buffer, then exits
+    if (requests != nullptr)
+        requests->close();
+    if (toz != NULL)
+    {
+        WaitForSingleObject(toz, INFINITE);
+        CloseHandle(toz);
+        toz = NULL;
+    }
+
+    // 3. workers process everything they got (peers that just sent UNREGISTER)
+    if (pool != nullptr)
+    {
+        pool->shutdown();
+        delete pool;
+        pool = nullptr;
+    }
+
     if (requests != nullptr)
     {
-        requests->close();
-        TrackerRequest left;
+        TrackerRequest left;        // normally none, only if TOZ was never started
         while (requests->tryPop(left))
             freeRequest(left);
         delete requests;
@@ -233,6 +255,11 @@ void TrackerServer::tlLoop()
         InterlockedExchange(&connectionCount, (LONG)list.count - 1);
     }
 
+    // The requests already received are still processed (UNREGISTER), but nobody needs
+    // the replies: a worker must not wait for a client that does not read.
+    for (ULONG i = 1; i < list.count; ++i)
+        list.clients[i]->disconnect();
+
     InterlockedExchange(&connectionCount, 0);
 }
 
@@ -253,6 +280,127 @@ bool TrackerServer::receiveFrom(ClientConnection* client)
     }
     InterlockedIncrement(&requestCount);
     return true;
+}
+
+// ---------- TOZ thread ----------
+
+DWORD WINAPI TrackerServer::tozThread(LPVOID param)
+{
+    static_cast<TrackerServer*>(param)->tozLoop();
+    return 0;
+}
+
+void TrackerServer::tozLoop()
+{
+    TrackerRequest request;
+    while (requests->pop(request))          // false: closed and empty
+    {
+        TaskArg* arg = (TaskArg*)malloc(sizeof(TaskArg));
+        if (arg != nullptr)
+        {
+            arg->server = this;
+            arg->request = request;
+            if (pool->submit(requestTask, arg))
+                continue;                   // the worker owns it now
+            free(arg);
+        }
+
+        // the client would wait for a reply that never comes
+        request.connection->disconnect();
+        freeRequest(request);
+    }
+}
+
+// ---------- pool worker ----------
+
+void TrackerServer::requestTask(void* param)
+{
+    TaskArg* arg = static_cast<TaskArg*>(param);
+    TrackerServer* server = arg->server;
+    TrackerRequest request = arg->request;
+    free(arg);
+
+    if (!server->handle(request))
+        request.connection->disconnect();
+    freeRequest(request);
+}
+
+// The length of the body was already checked by ClientConnection.
+bool TrackerServer::handle(const TrackerRequest& request)
+{
+    switch (request.type)
+    {
+    case MSG_REGISTER:   return handleRegister(request);
+    case MSG_ANNOUNCE:   return handleAnnounce(request);
+    case MSG_GET_PEERS:  return handleGetPeers(request);
+    case MSG_HAVE:       handleHave(request);       return true;
+    case MSG_UNREGISTER: handleUnregister(request); return true;
+    default:             return false;
+    }
+}
+
+bool TrackerServer::handleRegister(const TrackerRequest& request)
+{
+    const RegisterMsg* message = (const RegisterMsg*)request.body;
+    const uint8_t* bitfield = request.body + sizeof(RegisterMsg);
+    uint32_t bitfieldLength = request.length - (uint32_t)sizeof(RegisterMsg);
+
+    PeerInfo address;
+    address.ip = message->ip;
+    address.port = message->port;
+    if (address.ip == 0)                    // the peer does not know its address: use the one we see
+        address.ip = request.connection->getRemoteAddress().ip;
+
+    if (!registry->registerPeer(message->infoHash, message->peerId, address,
+                                bitfield, bitfieldLength, GetTickCount64()))
+        return false;
+
+    uint8_t* list;
+    uint32_t length;
+    if (!registry->getPeers(message->infoHash, message->peerId, &list, length))
+        return false;
+    bool sent = request.connection->send(MSG_REGISTER_OK, list, length);
+    free(list);
+    return sent;
+}
+
+bool TrackerServer::handleAnnounce(const TrackerRequest& request)
+{
+    const AnnounceMsg* message = (const AnnounceMsg*)request.body;
+
+    uint8_t* list;
+    uint32_t length;
+    if (!registry->announce(message->infoHash, message->peerId, GetTickCount64(), &list, length))
+        return false;
+    bool sent = request.connection->send(MSG_PEER_LIST, list, length);
+    free(list);
+    return sent;
+}
+
+bool TrackerServer::handleGetPeers(const TrackerRequest& request)
+{
+    const GetPeersMsg* message = (const GetPeersMsg*)request.body;
+
+    uint8_t* list;
+    uint32_t length;
+    if (!registry->getPeers(message->infoHash, message->peerId, &list, length))
+        return false;
+    bool sent = request.connection->send(MSG_PEER_LIST, list, length);
+    free(list);
+    return sent;
+}
+
+// HAVE and UNREGISTER have no reply, so for an unknown peer they are just ignored.
+void TrackerServer::handleHave(const TrackerRequest& request)
+{
+    const HaveMsg* message = (const HaveMsg*)request.body;
+    registry->addPiece(message->infoHash, message->peerId, ntohl(message->pieceIndex));
+}
+
+void TrackerServer::handleUnregister(const TrackerRequest& request)
+{
+    const UnregisterMsg* message = (const UnregisterMsg*)request.body;
+    registry->unregisterPeer(message->infoHash, message->peerId);
 }
 
 // ---------- stats ----------

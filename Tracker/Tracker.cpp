@@ -8,6 +8,7 @@
 #endif
 #include "protocol.h"
 #include "net.h"
+#include "peer_registry.h"
 #include "selftest.h"
 #include "tracker_server.h"
 #include <conio.h>
@@ -68,8 +69,9 @@ namespace
 
         int result = 1;
         {
+            PeerRegistry registry;              // must outlive the server
             TrackerServer server;
-            if (!server.start((uint16_t)port))
+            if (!server.start(registry, (uint16_t)port))
                 printf("Cannot listen on port %lu\n", port);
             else
             {

@@ -1,12 +1,15 @@
 #pragma once
 #include "net.h"
 #include "RingBuffer.h"
+#include "ThreadPool.h"
 #include <stdint.h>
 
 class ClientConnection;
+class PeerRegistry;
 
 #define BT_TRACKER_MAX_CONNECTIONS  4096
 #define BT_REQUEST_BUFFER_INITIAL   64      // initial capacity, the buffer grows when needed
+#define BT_TRACKER_WORKERS          8       // threads that process requests
 
 // Element of the ring buffer from TL to TOZ: one complete message.
 // Whoever takes it out frees the body and releases the connection.
@@ -22,6 +25,16 @@ struct TrackerRequest
 //
 //   TL thread:  accepts peers and receives their messages (WSAPoll over all sockets)
 //               -> every complete message goes to the ring buffer
+//   TOZ thread:  takes requests from the ring buffer -> thread pool
+//   pool worker: updates PeerRegistry and sends the reply
+//
+// Two requests of the same client can be processed at the same time, in any order.
+// A client must therefore wait for the reply (REGISTER_OK, PEER_LIST) before it
+// sends a message that depends on it.
+//
+// There is no error message in the protocol: if a request cannot be answered
+// (invalid REGISTER, unknown peer), the connection is closed. A peer that is
+// unknown because the tracker was restarted then connects and registers again.
 //
 // Only TL uses the list of connections. Another thread that wants to drop a client
 // calls ClientConnection::disconnect(), and TL removes it from the list.
@@ -35,24 +48,45 @@ public:
     TrackerServer& operator=(const TrackerServer&) = delete;
 
     // false: the port is in use (or out of resources)
-    bool start(uint16_t port);
+    bool start(PeerRegistry& registry, uint16_t port, int workers = BT_TRACKER_WORKERS);
 
-    // stops accepting, waits for TL, closes all connections
+    // stops accepting, processes the requests already received, closes all connections
     void stop();
 
     uint32_t getConnectionCount() const;
     uint32_t getRequestCount() const;       // messages received since start
 
 private:
+    struct TaskArg
+    {
+        TrackerServer* server;
+        TrackerRequest request;
+    };
+
     static DWORD WINAPI tlThread(LPVOID param);
+    static DWORD WINAPI tozThread(LPVOID param);
+    static void requestTask(void* arg);
+
     void tlLoop();
     bool receiveFrom(ClientConnection* client);     // false: drop the connection
+    void tozLoop();
     bool isStopping() const;
 
+    // false: the request cannot be answered, close the connection
+    bool handle(const TrackerRequest& request);
+    bool handleRegister(const TrackerRequest& request);
+    bool handleAnnounce(const TrackerRequest& request);
+    bool handleGetPeers(const TrackerRequest& request);
+    void handleHave(const TrackerRequest& request);
+    void handleUnregister(const TrackerRequest& request);
+
+    PeerRegistry* registry;
     SOCKET listenSocket;
-    HANDLE thread;              // TL
-    HANDLE stopEvent;
+    HANDLE tl;
+    HANDLE toz;
+    HANDLE stopEvent;           // for TL; TOZ stops when the ring buffer is closed
     RingBuffer<TrackerRequest>* requests;
+    ThreadPool* pool;
 
     mutable volatile LONG connectionCount;
     mutable volatile LONG requestCount;
