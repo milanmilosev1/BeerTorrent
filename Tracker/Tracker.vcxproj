@@ -144,6 +144,10 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="Tracker.cpp" />
+    <ClCompile Include="peer_registry.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="peer_registry.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Common\Common.vcxproj">
