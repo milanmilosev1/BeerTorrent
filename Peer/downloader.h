@@ -11,6 +11,7 @@ class PieceWriter;
 
 #define BT_DOWNLOAD_WORKERS     8       // peers we download from at the same time
 #define BT_MAX_KNOWN_PEERS      256     // candidates that are connected or waiting
+#define BT_MAX_CONNECT_FAILURES 3       // in a row, then a candidate from the tracker is dropped
 
 // Download side of a peer.
 //
@@ -23,6 +24,11 @@ class PieceWriter;
 //                           REJECT: piece back to NEMA, try again a bit later
 //                           HAVE: the peer got a new piece
 //                     when the connection ends early the candidate is retried
+//
+// A peer from the tracker that cannot be reached is dropped after a few attempts,
+// so peers that left do not keep the workers busy. If it is still alive, it comes
+// back with the next list. A peer from the command line is retried until the end,
+// because nobody would add it again.
 class Downloader
 {
 public:
@@ -36,7 +42,8 @@ public:
                const uint8_t peerId[BT_PEER_ID_SIZE], int workers = BT_DOWNLOAD_WORKERS);
 
     // adds a peer to the candidate list (thread safe); false if stopped
-    bool addCandidate(const PeerInfo& peer);
+    // keepTrying: do not drop it when it cannot be reached
+    bool addCandidate(const PeerInfo& peer, bool keepTrying = true);
 
     // disconnects everyone and waits for TD and all workers
     void stop();
@@ -46,13 +53,21 @@ public:
     int      getConnections() const;
 
 private:
+    struct Candidate
+    {
+        PeerInfo peer;
+        bool     keepTrying;
+        bool     retry;             // was already tried, it is still in activePeers
+        int      connectFailures;   // in a row
+    };
+
     struct TaskArg
     {
         Downloader* downloader;
-        PeerInfo    peer;
+        Candidate   candidate;
     };
 
-    enum Result { RESULT_RETRY, RESULT_DONE, RESULT_NEVER };
+    enum Result { RESULT_RETRY, RESULT_UNREACHABLE, RESULT_DONE, RESULT_NEVER };
 
     static DWORD WINAPI tdThread(LPVOID param);
     static void downloadTask(void* arg);
@@ -67,13 +82,13 @@ private:
     PieceWriter*       writer;
     uint8_t            peerId[BT_PEER_ID_SIZE];
 
-    SafeQueue<PeerInfo>* candidates;    // list of new peers for TD
+    SafeQueue<Candidate>* candidates;   // list of new peers for TD
     ThreadPool*          pool;
     SocketList*          connections;
     HANDLE               thread;
     HANDLE               stopEvent;
 
-    PeerInfo*        activePeers;       // candidates handed to the pool and not finished
+    PeerInfo*        activePeers;       // candidates handed to the pool or waiting for a retry
     int              activeCount;
     CRITICAL_SECTION activeCs;
 

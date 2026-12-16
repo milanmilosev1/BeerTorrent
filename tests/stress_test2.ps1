@@ -1,11 +1,10 @@
 # Stres test 2: jedan seeder, vise leecher-a
 #
-# Pokrece seeder sa fajlom od SizeMB MB i M leecher-a istovremeno (na localhost-u),
+# Pokrece tracker, seeder sa fajlom od SizeMB MB i M leecher-a istovremeno (na localhost-u),
 # meri vreme dok svi leecher-i ne preuzmu ceo fajl i prosecnu brzinu, pa poredi
 # SHA-256 svakog preuzetog fajla sa originalom.
 #
-# Dok tracker nije gotov, svaki leecher dobija listu kandidata iz komandne linije
-# (seeder + svi ostali leecher-i).
+# Peer-ovi znaju samo adresu tracker-a i od njega dobijaju listu ostalih peer-ova.
 #
 # Pokretanje (iz foldera projekta, posle Build -> Release x64):
 #   powershell -ExecutionPolicy Bypass -File tests\stress_test2.ps1
@@ -16,6 +15,7 @@ param(
     [int]    $SizeMB   = 500,
     [int]    $PieceKB  = 256,
     [int]    $BasePort = 7000,
+    [int]    $TrackerPort = 6900,
     [string] $Exe      = "",
     [string] $WorkDir  = "$env:TEMP\beertorrent_stress2"
 )
@@ -31,6 +31,8 @@ if ($Exe -eq "") {
     if (-not $Exe) { throw "Peer.exe nije pronadjen, uradi Build (Release x64)" }
 }
 $Exe = (Resolve-Path $Exe).Path
+$TrackerExe = Join-Path (Split-Path $Exe) 'Tracker.exe'
+if (-not (Test-Path $TrackerExe)) { throw "Ne postoji $TrackerExe, uradi Build" }
 Write-Host "Peer.exe: $Exe"
 
 New-Item -ItemType Directory -Force $WorkDir | Out-Null
@@ -64,23 +66,28 @@ foreach ($m in $LeecherCounts) {
     Copy-Item $orig (Join-Path $WorkDir 'seed.bin') -Force
     Remove-Item (Join-Path $WorkDir 'leech*.bin'), (Join-Path $WorkDir '*.log') -ErrorAction SilentlyContinue
 
+    # ---------- tracker, seeder, leecher-i ----------
+    $tracker = Start-Process $TrackerExe -PassThru -NoNewWindow -ArgumentList @('run', $TrackerPort) `
+        -RedirectStandardOutput 'tracker.log' -RedirectStandardError 'tracker.err.log'
+    Start-Sleep -Milliseconds 500
+    if ($tracker.HasExited) { throw "Tracker se nije pokrenuo (da li je port $TrackerPort zauzet?), log: $WorkDir\tracker.log" }
+
     $seed = Start-Process $Exe -PassThru -NoNewWindow `
-        -ArgumentList @('run', "`"$torrent`"", 'seed.bin', $BasePort) `
+        -ArgumentList @('run', "`"$torrent`"", 'seed.bin', $BasePort, '--tracker', "127.0.0.1:$TrackerPort") `
         -RedirectStandardOutput 'seed.log' -RedirectStandardError 'seed.err.log'
     Start-Sleep -Milliseconds 500
 
-    $all = 1..$m | ForEach-Object { "127.0.0.1:$($BasePort + $_)" }
     $wall = [Diagnostics.Stopwatch]::StartNew()
 
     $procs = foreach ($i in 1..$m) {
-        $arguments = @('run', "`"$torrent`"", "leech$i.bin", ($BasePort + $i), "127.0.0.1:$BasePort") + $all + @('--linger', '3')
+        $arguments = @('run', "`"$torrent`"", "leech$i.bin", ($BasePort + $i), '--tracker', "127.0.0.1:$TrackerPort", '--linger', '3')
         Start-Process $Exe -PassThru -NoNewWindow -ArgumentList $arguments `
             -RedirectStandardOutput "leech$i.log" -RedirectStandardError "leech$i.err.log"
     }
 
     $procs | Wait-Process -Timeout 1800 -ErrorAction SilentlyContinue
     $wall.Stop()
-    Stop-Process -Id $seed.Id -ErrorAction SilentlyContinue
+    Stop-Process -Id $seed.Id, $tracker.Id -ErrorAction SilentlyContinue
 
     # vreme svakog leecher-a iz njegovog loga: "RESULT time_ms=... bytes=..."
     $times = @()

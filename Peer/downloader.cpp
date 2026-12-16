@@ -52,7 +52,7 @@ bool Downloader::start(const TorrentInfo& t, PieceManager& pm, PieceWriter& w,
 
     activePeers = (PeerInfo*)malloc(BT_MAX_KNOWN_PEERS * sizeof(PeerInfo));
     stopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
-    candidates = new SafeQueue<PeerInfo>();
+    candidates = new SafeQueue<Candidate>();
     pool = new ThreadPool(workers);
     connections = new SocketList(workers);
 
@@ -71,11 +71,17 @@ bool Downloader::start(const TorrentInfo& t, PieceManager& pm, PieceWriter& w,
     return true;
 }
 
-bool Downloader::addCandidate(const PeerInfo& peer)
+bool Downloader::addCandidate(const PeerInfo& peer, bool keepTrying)
 {
     if (candidates == nullptr || isStopping())
         return false;
-    return candidates->enqueue(peer);
+
+    Candidate candidate;
+    candidate.peer = peer;
+    candidate.keepTrying = keepTrying;
+    candidate.retry = false;
+    candidate.connectFailures = 0;
+    return candidates->enqueue(candidate);
 }
 
 void Downloader::stop()
@@ -163,25 +169,25 @@ void Downloader::tdLoop()
 {
     while (!isStopping())
     {
-        PeerInfo peer;
-        if (!candidates->dequeue(peer, 500))
+        Candidate candidate;
+        if (!candidates->dequeue(candidate, 500))
             continue;
         if (pieces->isComplete())
             continue;                       // nothing left to download
-        if (!markActive(peer))
-            continue;                       // already connected or waiting in the pool
+        if (!candidate.retry && !markActive(candidate.peer))
+            continue;                       // already connected or waiting
 
         TaskArg* arg = (TaskArg*)malloc(sizeof(TaskArg));
         if (arg == nullptr)
         {
-            unmarkActive(peer);
+            unmarkActive(candidate.peer);
             continue;
         }
         arg->downloader = this;
-        arg->peer = peer;
+        arg->candidate = candidate;
         if (!pool->submit(downloadTask, arg))
         {
-            unmarkActive(peer);
+            unmarkActive(candidate.peer);
             free(arg);
         }
     }
@@ -193,23 +199,39 @@ void Downloader::downloadTask(void* param)
 {
     TaskArg* arg = static_cast<TaskArg*>(param);
     Downloader* d = arg->downloader;
-    PeerInfo peer = arg->peer;
+    Candidate candidate = arg->candidate;
     free(arg);
 
-    Result result = d->isStopping() ? RESULT_DONE : d->download(peer);
-    d->unmarkActive(peer);
+    Result result = d->isStopping() ? RESULT_DONE : d->download(candidate.peer);
 
-    // connection failed or ended early: try this peer again a bit later
-    if (result == RESULT_RETRY && !d->pieces->isComplete() &&
-        WaitForSingleObject(d->stopEvent, RETRY_DELAY_MS) == WAIT_TIMEOUT)
-        d->addCandidate(peer);
+    bool retry = false;
+    if (result == RESULT_RETRY)             // it was reachable, but the connection ended early
+    {
+        candidate.connectFailures = 0;
+        retry = true;
+    }
+    else if (result == RESULT_UNREACHABLE)
+    {
+        ++candidate.connectFailures;
+        retry = candidate.keepTrying || candidate.connectFailures < BT_MAX_CONNECT_FAILURES;
+    }
+
+    // Try this peer again a bit later. It stays active in the meantime, so the same
+    // peer from a tracker list cannot take the place of one from the command line.
+    candidate.retry = true;
+    if (retry && !d->pieces->isComplete() &&
+        WaitForSingleObject(d->stopEvent, RETRY_DELAY_MS) == WAIT_TIMEOUT &&
+        d->candidates->enqueue(candidate))
+        return;
+
+    d->unmarkActive(candidate.peer);
 }
 
 Downloader::Result Downloader::download(const PeerInfo& peer)
 {
     SOCKET s = Net_Connect(peer, CONNECT_TIMEOUT_MS);
     if (s == INVALID_SOCKET)
-        return RESULT_RETRY;
+        return RESULT_UNREACHABLE;
     if (!connections->add(s))
     {
         closesocket(s);
