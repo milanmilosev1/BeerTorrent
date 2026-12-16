@@ -237,9 +237,10 @@ bool TrackerClient::receivePeerList(SOCKET s, uint8_t expectedType)
         ok = ntohl(list->bitfieldLength) == bitfieldSize &&
              header.length == sizeof(PeerListHeader) + (uint64_t)count * entrySize;
 
-        // TD skips peers that are already connected or waiting
+        // TD skips peers that are already connected or waiting. One that cannot be
+        // reached may be dropped, GET_PEERS returns it again if it is still alive.
         for (uint32_t i = 0; ok && i < count; ++i)
-            downloader->addCandidate(*(const PeerInfo*)(body + sizeof(PeerListHeader) + i * entrySize));
+            downloader->addCandidate(*(const PeerInfo*)(body + sizeof(PeerListHeader) + i * entrySize), false);
     }
     free(body);
     return ok;
