@@ -8,6 +8,7 @@ namespace
 {
     const int POLL_TIMEOUT_MS = 200;        // how quickly TL notices stop and disconnect()
     const int MAX_ACCEPTS_PER_PASS = 64;    // then connected clients get their turn
+    const DWORD CLEANUP_INTERVAL_MS = 1000; // how often TCL looks for silent peers
 
     // Connections of TL. sockets[0] is the listening socket (clients[0] is not used),
     // sockets[i] belongs to clients[i]. WSAPoll needs the sockets in one array.
@@ -87,8 +88,9 @@ namespace
 }
 
 TrackerServer::TrackerServer()
-    : registry(nullptr), listenSocket(INVALID_SOCKET), tl(NULL), toz(NULL), stopEvent(NULL),
-      requests(nullptr), pool(nullptr), connectionCount(0), requestCount(0)
+    : registry(nullptr), listenSocket(INVALID_SOCKET), tl(NULL), toz(NULL), tcl(NULL),
+      stopEvent(NULL), requests(nullptr), pool(nullptr), peerTimeoutMs(BT_PEER_TIMEOUT_MS),
+      connectionCount(0), requestCount(0)
 {
 }
 
@@ -97,7 +99,7 @@ TrackerServer::~TrackerServer()
     stop();
 }
 
-bool TrackerServer::start(PeerRegistry& peerRegistry, uint16_t port, int workers)
+bool TrackerServer::start(PeerRegistry& peerRegistry, uint16_t port, int workers, DWORD timeoutMs)
 {
     if (tl != NULL || workers < 1)
         return false;
@@ -111,6 +113,7 @@ bool TrackerServer::start(PeerRegistry& peerRegistry, uint16_t port, int workers
     ioctlsocket(listenSocket, FIONBIO, &nonBlocking);
 
     registry = &peerRegistry;
+    peerTimeoutMs = timeoutMs;
     connectionCount = 0;
     requestCount = 0;
     requests = new RingBuffer<TrackerRequest>(BT_REQUEST_BUFFER_INITIAL);
@@ -119,7 +122,9 @@ bool TrackerServer::start(PeerRegistry& peerRegistry, uint16_t port, int workers
 
     // TL last, when there is someone to process its requests
     toz = CreateThread(NULL, 0, tozThread, this, 0, NULL);
-    if (stopEvent != NULL && toz != NULL)
+    if (stopEvent != NULL)
+        tcl = CreateThread(NULL, 0, tclThread, this, 0, NULL);
+    if (toz != NULL && tcl != NULL)
         tl = CreateThread(NULL, 0, tlThread, this, 0, NULL);
     if (tl == NULL)
     {
@@ -163,6 +168,14 @@ void TrackerServer::stop()
         pool->shutdown();
         delete pool;
         pool = nullptr;
+    }
+
+    // 4. TCL: wakes up on the stop event
+    if (tcl != NULL)
+    {
+        WaitForSingleObject(tcl, INFINITE);
+        CloseHandle(tcl);
+        tcl = NULL;
     }
 
     if (requests != nullptr)
@@ -210,11 +223,19 @@ void TrackerServer::tlLoop()
 
         // Connected clients, from the end: remove() then moves one that is already done.
         // A closed connection is also reported in revents, and receive() finds out.
+        ULONGLONG now = GetTickCount64();
         for (ULONG i = list.count - 1; i >= 1; --i)
         {
             ClientConnection* client = list.clients[i];
-            if (client->isDisconnected() ||
-                (list.sockets[i].revents != 0 && !receiveFrom(client)))
+            bool keep;
+            if (client->isDisconnected())
+                keep = false;
+            else if (list.sockets[i].revents != 0)
+                keep = receiveFrom(client);
+            else                            // a live peer sends ANNOUNCE more often than this
+                keep = now - client->getLastReceiveTime() <= peerTimeoutMs;
+
+            if (!keep)
                 list.remove(i);
         }
 
@@ -401,6 +422,20 @@ void TrackerServer::handleUnregister(const TrackerRequest& request)
 {
     const UnregisterMsg* message = (const UnregisterMsg*)request.body;
     registry->unregisterPeer(message->infoHash, message->peerId);
+}
+
+// ---------- TCL thread ----------
+
+DWORD WINAPI TrackerServer::tclThread(LPVOID param)
+{
+    static_cast<TrackerServer*>(param)->tclLoop();
+    return 0;
+}
+
+void TrackerServer::tclLoop()
+{
+    while (WaitForSingleObject(stopEvent, CLEANUP_INTERVAL_MS) == WAIT_TIMEOUT)
+        registry->removeExpired(GetTickCount64(), peerTimeoutMs);
 }
 
 // ---------- stats ----------

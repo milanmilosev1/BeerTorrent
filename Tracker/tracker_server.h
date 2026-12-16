@@ -27,6 +27,11 @@ struct TrackerRequest
 //               -> every complete message goes to the ring buffer
 //   TOZ thread:  takes requests from the ring buffer -> thread pool
 //   pool worker: updates PeerRegistry and sends the reply
+//   TCL thread:  removes peers that stopped sending ANNOUNCE (crashed, lost network)
+//
+// Peers and connections expire separately, after the same time: TCL removes silent
+// peers from PeerRegistry, TL closes connections on which nothing arrives. A peer
+// that lost its connection therefore has some time to connect again.
 //
 // Two requests of the same client can be processed at the same time, in any order.
 // A client must therefore wait for the reply (REGISTER_OK, PEER_LIST) before it
@@ -48,7 +53,8 @@ public:
     TrackerServer& operator=(const TrackerServer&) = delete;
 
     // false: the port is in use (or out of resources)
-    bool start(PeerRegistry& registry, uint16_t port, int workers = BT_TRACKER_WORKERS);
+    bool start(PeerRegistry& registry, uint16_t port, int workers = BT_TRACKER_WORKERS,
+               DWORD peerTimeoutMs = BT_PEER_TIMEOUT_MS);
 
     // stops accepting, processes the requests already received, closes all connections
     void stop();
@@ -65,11 +71,13 @@ private:
 
     static DWORD WINAPI tlThread(LPVOID param);
     static DWORD WINAPI tozThread(LPVOID param);
+    static DWORD WINAPI tclThread(LPVOID param);
     static void requestTask(void* arg);
 
     void tlLoop();
     bool receiveFrom(ClientConnection* client);     // false: drop the connection
     void tozLoop();
+    void tclLoop();
     bool isStopping() const;
 
     // false: the request cannot be answered, close the connection
@@ -84,9 +92,11 @@ private:
     SOCKET listenSocket;
     HANDLE tl;
     HANDLE toz;
-    HANDLE stopEvent;           // for TL; TOZ stops when the ring buffer is closed
+    HANDLE tcl;
+    HANDLE stopEvent;           // for TL and TCL; TOZ stops when the ring buffer is closed
     RingBuffer<TrackerRequest>* requests;
     ThreadPool* pool;
+    DWORD peerTimeoutMs;
 
     mutable volatile LONG connectionCount;
     mutable volatile LONG requestCount;

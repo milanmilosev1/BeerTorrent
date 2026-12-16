@@ -5,7 +5,7 @@
 
 ClientConnection::ClientConnection(SOCKET s, const PeerInfo& remote)
     : socket(s), remoteAddress(remote), references(1), disconnected(0),
-      headerReceived(0), body(nullptr), bodyReceived(0)
+      headerReceived(0), body(nullptr), bodyReceived(0), lastReceive(GetTickCount64())
 {
     memset(&header, 0, sizeof(header));
     InitializeCriticalSection(&sendCs);
@@ -75,6 +75,7 @@ ClientConnection::ReceiveResult ClientConnection::receive()
     int got = recv(socket, target, (int)missing, 0);
     if (got == SOCKET_ERROR || got == 0)
         return RECEIVE_CLOSED;
+    lastReceive = GetTickCount64();
 
     if (!readingHeader)
     {
@@ -106,6 +107,11 @@ void ClientConnection::takeMessage(uint8_t& type, uint8_t** outBody, uint32_t& l
     body = nullptr;             // ready for the next message
     bodyReceived = 0;
     headerReceived = 0;
+}
+
+ULONGLONG ClientConnection::getLastReceiveTime() const
+{
+    return lastReceive;
 }
 
 // ---------- sending ----------

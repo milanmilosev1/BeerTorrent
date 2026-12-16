@@ -43,6 +43,9 @@ public:
     // length is in host byte order.
     void takeMessage(uint8_t& type, uint8_t** body, uint32_t& length);
 
+    // GetTickCount64 when something last arrived (or when the client connected)
+    ULONGLONG getLastReceiveTime() const;
+
     // ---------- any thread ----------
 
     // One message at a time (sendCs). If it fails, the connection is also
@@ -74,4 +77,5 @@ private:
     uint32_t  headerReceived;
     uint8_t*  body;
     uint32_t  bodyReceived;
+    ULONGLONG lastReceive;
 };

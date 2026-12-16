@@ -18,11 +18,13 @@ namespace
     void printUsage()
     {
         printf("Usage:\n"
-               "  Tracker.exe run [port] [--seconds N]\n"
+               "  Tracker.exe run [port] [--seconds N] [--timeout N]\n"
                "      starts the tracker (default port %d)\n"
                "      --seconds: exit after N seconds (for test scripts)\n"
+               "      --timeout: remove peers that are silent for N seconds (default %d)\n"
                "  Tracker.exe selftest\n"
-               "      local test of the peer registry (no network)\n", BT_DEFAULT_TRACKER_PORT);
+               "      local test of the peer registry (no network)\n",
+               BT_DEFAULT_TRACKER_PORT, BT_PEER_TIMEOUT_MS / 1000);
     }
 
     bool parseNumber(const char* text, unsigned long minValue, unsigned long maxValue, unsigned long& out)
@@ -39,6 +41,7 @@ namespace
     {
         unsigned long port = BT_DEFAULT_TRACKER_PORT;
         unsigned long seconds = 0;          // 0 = run until stopped
+        unsigned long timeout = BT_PEER_TIMEOUT_MS / 1000;
         bool portGiven = false;
 
         for (int i = 2; i < argc; ++i)
@@ -48,6 +51,15 @@ namespace
                 if (i + 1 >= argc || !parseNumber(argv[i + 1], 1, 86400, seconds))
                 {
                     printf("--seconds needs a number between 1 and 86400\n");
+                    return 1;
+                }
+                ++i;
+            }
+            else if (strcmp(argv[i], "--timeout") == 0)
+            {
+                if (i + 1 >= argc || !parseNumber(argv[i + 1], 1, 3600, timeout))
+                {
+                    printf("--timeout needs a number between 1 and 3600\n");
                     return 1;
                 }
                 ++i;
@@ -71,7 +83,7 @@ namespace
         {
             PeerRegistry registry;              // must outlive the server
             TrackerServer server;
-            if (!server.start(registry, (uint16_t)port))
+            if (!server.start(registry, (uint16_t)port, BT_TRACKER_WORKERS, (DWORD)timeout * 1000))
                 printf("Cannot listen on port %lu\n", port);
             else
             {
