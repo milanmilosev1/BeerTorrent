@@ -6,4 +6,5 @@
   <Project Path="Common/Common.vcxproj" />
   <Project Path="Peer/Peer.vcxproj" />
   <Project Path="Tracker/Tracker.vcxproj" />
+  <Project Path="TrackerStress/TrackerStress.vcxproj" Id="25eb6754-fd6d-45fe-a914-f4f42a65c36d" />
 </Solution>
