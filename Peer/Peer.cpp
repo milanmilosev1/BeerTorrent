@@ -15,6 +15,7 @@
 #include "net.h"
 #include "upload_server.h"
 #include "downloader.h"
+#include "tracker_client.h"
 #include <conio.h>
 
 namespace
@@ -30,9 +31,15 @@ namespace
                "      checks every piece of the file against the torrent\n"
                "  Peer.exe localcopy <file.torrent> <source> <destination> [workers]\n"
                "      local test of download workers -> ring buffer -> TW (no network)\n"
-               "  Peer.exe run <file.torrent> <file> <listen_port> [peer_ip:port ...] [--linger seconds]\n"
-               "      seeder (file complete) or leecher; peers are download candidates\n"
-               "      until the tracker is ready; --linger: exit N s after the download completes\n"
+               "  Peer.exe run <file.torrent> <file> <listen_port> [--tracker ip:port] [--ip address]\n"
+               "               [--linger seconds] [peer_ip:port ...]\n"
+               "      seeder (file complete) or leecher\n"
+               "      --tracker: find other peers through this tracker\n"
+               "      --ip:      our address for other peers (default: the one the tracker sees);\n"
+               "                 needed if we run on the same computer as the tracker and\n"
+               "                 other peers do not\n"
+               "      --linger:  exit N s after the download completes\n"
+               "      peer_ip:port: download from these peers, with or without a tracker\n"
                "      stop with q or Ctrl+C\n");
     }
 
@@ -362,10 +369,13 @@ namespace
             return 1;
         }
 
-        // candidates from the command line (later: from the tracker, through TT)
+        // candidates from the command line; TT adds the ones from the tracker
         PeerInfo* candidates = (PeerInfo*)malloc((argc > 5 ? argc - 5 : 1) * sizeof(PeerInfo));
         int candidateCount = 0;
         long linger = -1;
+        PeerInfo tracker = {};
+        bool useTracker = false;
+        in_addr ownIp = {};                 // 0: the tracker uses the address it sees
         if (candidates == nullptr)
             return 1;
         for (int i = 5; i < argc; ++i)
@@ -374,6 +384,27 @@ namespace
             if (strcmp(argv[i], "--linger") == 0 && i + 1 < argc && parseNumber(argv[i + 1], 0, 86400, seconds))
             {
                 linger = (long)seconds;
+                ++i;
+            }
+            else if (strcmp(argv[i], "--tracker") == 0)
+            {
+                if (i + 1 >= argc || !Net_ParseAddress(argv[i + 1], tracker))
+                {
+                    printf("--tracker needs an address like 192.168.1.10:%d\n", BT_DEFAULT_TRACKER_PORT);
+                    free(candidates);
+                    return 1;
+                }
+                useTracker = true;
+                ++i;
+            }
+            else if (strcmp(argv[i], "--ip") == 0)
+            {
+                if (i + 1 >= argc || inet_pton(AF_INET, argv[i + 1], &ownIp) != 1)
+                {
+                    printf("--ip needs an address like 192.168.1.10\n");
+                    free(candidates);
+                    return 1;
+                }
                 ++i;
             }
             else if (Net_ParseAddress(argv[i], candidates[candidateCount]))
@@ -425,12 +456,13 @@ namespace
             PieceWriter writer;
             UploadServer upload;
             Downloader downloader;
+            TrackerClient trackerClient;
             uint8_t peerId[BT_PEER_ID_SIZE];
             makePeerId(peerId);
 
             if (!pieces.initFromFile(torrent, argv[3]))
                 printf("Cannot check %s\n", argv[3]);
-            else if (!writer.start(torrent, argv[3], pieces, &haves))
+            else if (!writer.start(torrent, argv[3], pieces, useTracker ? &haves : nullptr))
                 printf("Cannot open %s for writing\n", argv[3]);
             else if (!upload.start(torrent, pieces, argv[3], peerId, (uint16_t)port))
                 printf("Cannot listen on port %lu\n", port);
@@ -444,12 +476,25 @@ namespace
                         downloader.addCandidate(candidates[i]);
                 }
 
+                // TT last: the listening socket is open before other peers hear about us
+                char trackerText[32] = "none";
+                if (useTracker)
+                {
+                    Net_FormatAddress(tracker, trackerText, sizeof(trackerText));
+                    if (!trackerClient.start(torrent, pieces, downloader, haves, peerId, tracker,
+                                             (uint16_t)port, ownIp.s_addr))
+                    {
+                        printf("Cannot start the tracker thread\n");
+                        useTracker = false;
+                    }
+                }
+
                 g_stopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
                 SetConsoleCtrlHandler(onConsoleCtrl, TRUE);
 
-                printf("%s on port %lu: %u / %u pieces, %d candidates. Stop with q or Ctrl+C.\n",
+                printf("%s on port %lu: %u / %u pieces, %d candidates, tracker: %s. Stop with q or Ctrl+C.\n",
                        seeder ? "Seeder" : "Leecher", port, (unsigned)pieces.getHaveCount(),
-                       (unsigned)pieces.getPieceCount(), candidateCount);
+                       (unsigned)pieces.getPieceCount(), candidateCount, trackerText);
 
                 ULONGLONG startTime = GetTickCount64();
                 ULONGLONG completeTime = seeder ? startTime : 0;
@@ -483,10 +528,11 @@ namespace
                     if (now - lastPrint >= 1000)
                     {
                         lastPrint = now;
-                        printf("[%7.1f s] %u / %u pieces | down %.1f MB (%d conns) | up %u pieces, %u rejects (%d conns)\n",
+                        printf("[%7.1f s] %u / %u pieces | down %.1f MB (%d conns) | up %u pieces, %u rejects (%d conns)%s\n",
                                (now - startTime) / 1000.0, (unsigned)pieces.getHaveCount(), (unsigned)pieces.getPieceCount(),
                                mb, downloader.getConnections(), (unsigned)upload.getUploadedPieces(),
-                               (unsigned)upload.getRejected(), upload.getConnections());
+                               (unsigned)upload.getRejected(), upload.getConnections(),
+                               !useTracker ? "" : trackerClient.isRegistered() ? " | tracker OK" : " | NO TRACKER");
                         fflush(stdout);
                     }
 
@@ -494,20 +540,18 @@ namespace
                         break;
                 }
 
-                // regular shutdown: download -> upload -> TW
+                // regular shutdown: TT (UNREGISTER) -> download -> upload -> TW
+                // TT adds candidates to the downloader, so it must stop first
                 printf("Stopping...\n");
                 SetConsoleCtrlHandler(onConsoleCtrl, FALSE);
+                trackerClient.stop();
                 downloader.stop();
                 upload.stop();
                 writer.stop();
 
-                uint32_t haveCount = 0, index;
-                while (haves.tryDequeue(index))
-                    ++haveCount;
-
-                printf("Stopped: %u / %u pieces, uploaded %u pieces, %u HAVE for TT\n",
+                printf("Stopped: %u / %u pieces, uploaded %u pieces\n",
                        (unsigned)pieces.getHaveCount(), (unsigned)pieces.getPieceCount(),
-                       (unsigned)upload.getUploadedPieces(), (unsigned)haveCount);
+                       (unsigned)upload.getUploadedPieces());
 
                 CloseHandle(g_stopEvent);
                 g_stopEvent = NULL;
