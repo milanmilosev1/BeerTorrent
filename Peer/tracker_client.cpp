@@ -13,13 +13,13 @@ namespace
     const DWORD SOCKET_TIMEOUT_MS      = 5000;      // tracker stopped in the middle of a message
     const DWORD RECONNECT_DELAY_MS     = 2000;
     const DWORD GET_PEERS_INTERVAL_MS  = 30000;
-    const DWORD NO_PEERS_INTERVAL_MS   = 2000;      // GET_PEERS while we are not connected to anyone
+    const DWORD FREE_WORKERS_INTERVAL_MS = 1000;    // GET_PEERS while we could download from more peers
     const DWORD WAIT_STEP_MS           = 200;       // how quickly TT notices stop()
 }
 
 TrackerClient::TrackerClient()
     : torrent(nullptr), pieces(nullptr), downloader(nullptr), haveQueue(nullptr),
-      thread(NULL), stopEvent(NULL), registered(0)
+      thread(NULL), stopEvent(NULL), randomState(1), registered(0)
 {
     memset(&identity, 0, sizeof(identity));
     memset(&tracker, 0, sizeof(tracker));
@@ -48,6 +48,13 @@ bool TrackerClient::start(const TorrentInfo& t, PieceManager& pm, Downloader& d,
     ownAddress.ip = ownIp;
     ownAddress.port = htons(listenPort);
     registered = 0;
+
+    // different for every peer, also when they start at the same moment
+    LARGE_INTEGER counter;
+    QueryPerformanceCounter(&counter);
+    randomState = (uint32_t)counter.QuadPart ^ (GetCurrentProcessId() * 2654435761u);
+    if (randomState == 0)
+        randomState = 1;
 
     stopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
     if (stopEvent != NULL)
@@ -154,8 +161,11 @@ bool TrackerClient::talk(SOCKET s)
         }
         if (!pieces->isComplete())
         {
-            // a leecher that started before the seeder should not wait for the next ANNOUNCE
-            DWORD interval = downloader->getConnections() == 0 ? NO_PEERS_INTERVAL_MS : GET_PEERS_INTERVAL_MS;
+            // Peers that registered after us are not in our first list. While download
+            // workers are free, do not wait for the next ANNOUNCE to hear about them:
+            // otherwise the peers that came first would download only from the seeder.
+            DWORD interval = downloader->getConnections() < BT_DOWNLOAD_WORKERS
+                                 ? FREE_WORKERS_INTERVAL_MS : GET_PEERS_INTERVAL_MS;
             if (now - lastGetPeers >= interval)
             {
                 lastGetPeers = now;
@@ -165,6 +175,14 @@ bool TrackerClient::talk(SOCKET s)
         }
     }
     return true;
+}
+
+uint32_t TrackerClient::nextRandom()    // xorshift32, only TT
+{
+    randomState ^= randomState << 13;
+    randomState ^= randomState >> 17;
+    randomState ^= randomState << 5;
+    return randomState;
 }
 
 // ---------- messages ----------
@@ -237,10 +255,20 @@ bool TrackerClient::receivePeerList(SOCKET s, uint8_t expectedType)
         ok = ntohl(list->bitfieldLength) == bitfieldSize &&
              header.length == sizeof(PeerListHeader) + (uint64_t)count * entrySize;
 
+        // Shuffle: the tracker lists the peers in the same order for everyone, and there
+        // are fewer download workers than peers, so all would connect to the same few.
+        uint32_t order[BT_MAX_PEERS_IN_LIST] = {};  // count fits, the length was checked
+        for (uint32_t i = 0; ok && i < count; ++i)
+        {
+            uint32_t j = nextRandom() % (i + 1);
+            order[i] = order[j];
+            order[j] = i;
+        }
+
         // TD skips peers that are already connected or waiting. One that cannot be
         // reached may be dropped, GET_PEERS returns it again if it is still alive.
         for (uint32_t i = 0; ok && i < count; ++i)
-            downloader->addCandidate(*(const PeerInfo*)(body + sizeof(PeerListHeader) + i * entrySize), false);
+            downloader->addCandidate(*(const PeerInfo*)(body + sizeof(PeerListHeader) + order[i] * entrySize), false);
     }
     free(body);
     return ok;

@@ -13,7 +13,7 @@ class Downloader;
 //   then:  HAVE for every piece TW wrote (from the HAVE queue)
 //          ANNOUNCE every BT_ANNOUNCE_INTERVAL_MS -> new peers
 //          GET_PEERS from time to time, while the download is not complete
-//          (often if we are not connected to anyone)
+//          (often while some download workers are free)
 //   stop:  UNREGISTER
 //
 // Peers from the lists become candidates of the Downloader. Their bitfields are not
@@ -60,6 +60,7 @@ private:
     bool requestPeers(SOCKET s, uint8_t type);                  // ANNOUNCE or GET_PEERS
     bool receivePeerList(SOCKET s, uint8_t expectedType);
     void unregisterPeer(SOCKET s);
+    uint32_t nextRandom();
 
     const TorrentInfo*   torrent;
     PieceManager*        pieces;
@@ -71,5 +72,6 @@ private:
 
     HANDLE thread;
     HANDLE stopEvent;
+    uint32_t randomState;
     mutable volatile LONG registered;
 };
