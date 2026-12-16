@@ -61,6 +61,7 @@ public:
 
     uint32_t getConnectionCount() const;
     uint32_t getRequestCount() const;       // messages received since start
+    uint32_t getErrorCount() const;         // requests that could not be answered
 
 private:
     struct TaskArg
@@ -100,4 +101,5 @@ private:
 
     mutable volatile LONG connectionCount;
     mutable volatile LONG requestCount;
+    mutable volatile LONG errorCount;
 };

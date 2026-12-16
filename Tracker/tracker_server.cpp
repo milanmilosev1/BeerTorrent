@@ -90,7 +90,7 @@ namespace
 TrackerServer::TrackerServer()
     : registry(nullptr), listenSocket(INVALID_SOCKET), tl(NULL), toz(NULL), tcl(NULL),
       stopEvent(NULL), requests(nullptr), pool(nullptr), peerTimeoutMs(BT_PEER_TIMEOUT_MS),
-      connectionCount(0), requestCount(0)
+      connectionCount(0), requestCount(0), errorCount(0)
 {
 }
 
@@ -116,6 +116,7 @@ bool TrackerServer::start(PeerRegistry& peerRegistry, uint16_t port, int workers
     peerTimeoutMs = timeoutMs;
     connectionCount = 0;
     requestCount = 0;
+    errorCount = 0;
     requests = new RingBuffer<TrackerRequest>(BT_REQUEST_BUFFER_INITIAL);
     pool = new ThreadPool(workers);
     stopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
@@ -327,6 +328,7 @@ void TrackerServer::tozLoop()
         }
 
         // the client would wait for a reply that never comes
+        InterlockedIncrement(&errorCount);
         request.connection->disconnect();
         freeRequest(request);
     }
@@ -342,7 +344,12 @@ void TrackerServer::requestTask(void* param)
     free(arg);
 
     if (!server->handle(request))
+    {
+        // when stopping, TL disconnects the clients, so failed replies are expected
+        if (!server->isStopping())
+            InterlockedIncrement(&server->errorCount);
         request.connection->disconnect();
+    }
     freeRequest(request);
 }
 
@@ -448,4 +455,9 @@ uint32_t TrackerServer::getConnectionCount() const
 uint32_t TrackerServer::getRequestCount() const
 {
     return (uint32_t)InterlockedCompareExchange(&requestCount, 0, 0);
+}
+
+uint32_t TrackerServer::getErrorCount() const
+{
+    return (uint32_t)InterlockedCompareExchange(&errorCount, 0, 0);
 }
