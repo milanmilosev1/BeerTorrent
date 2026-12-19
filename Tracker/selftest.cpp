@@ -293,6 +293,78 @@ namespace
         CHECK(registry.getTorrentCount() == 0 && registry.getPeerCount() == 0);
     }
 
+    const uint32_t LAN_PEER_IP = 0xC0A80114;        // 192.168.1.20
+    const uint32_t LAN_TRACKER_IP = 0xC0A8010A;     // 192.168.1.10
+
+    // ip (host byte order) of the entry with this port in a peer list, 0 if none
+    uint32_t ipOfPort(const uint8_t* body, uint32_t length, uint16_t port)
+    {
+        const PeerListHeader* header = (const PeerListHeader*)body;
+        uint32_t entryLength = (uint32_t)sizeof(PeerInfo) + ntohl(header->bitfieldLength);
+        for (uint32_t i = 0, offset = sizeof(PeerListHeader); i < ntohs(header->count) &&
+             offset + sizeof(PeerInfo) <= length; ++i, offset += entryLength)
+        {
+            const PeerInfo* info = (const PeerInfo*)(body + offset);
+            if (ntohs(info->port) == port)
+                return ntohl(info->ip);
+        }
+        return 0;
+    }
+
+    void testLoopbackReplaced()
+    {
+        PeerRegistry registry;
+        Id torrent(1), a(1), b(2), c(3);
+        uint8_t bitfield[BITFIELD_LENGTH] = { 0xA0, 0x00 };
+        PeerInfo lan;
+        lan.ip = htonl(LAN_PEER_IP);
+        lan.port = htons(7002);
+        CHECK(registry.registerPeer(torrent.bytes, a.bytes, makeAddress(7001), bitfield,
+                                    BITFIELD_LENGTH, START_TIME));       // on the tracker's computer
+        CHECK(registry.registerPeer(torrent.bytes, b.bytes, lan, bitfield, BITFIELD_LENGTH, START_TIME));
+        CHECK(addPeer(registry, torrent, c, 7003));                      // local requester
+
+        uint8_t* body;
+        uint32_t length;
+        CHECK(registry.getPeers(torrent.bytes, c.bytes, &body, length));
+        if (body == nullptr)
+            return;
+
+        // nothing to replace with: unchanged
+        ReplaceLoopbackPeers(body, length, 0);
+        ReplaceLoopbackPeers(body, length, htonl(INADDR_LOOPBACK));
+        CHECK(ipOfPort(body, length, 7001) == INADDR_LOOPBACK);
+
+        // a body cut inside the first entry is not touched (and not read past its end)
+        uint8_t* copy = (uint8_t*)malloc(length);
+        memcpy(copy, body, length);
+        ReplaceLoopbackPeers(copy, (uint32_t)sizeof(PeerListHeader) + 2, htonl(LAN_TRACKER_IP));
+        CHECK(memcmp(copy, body, length) == 0);
+        free(copy);
+
+        // for a peer on another computer: loopback becomes the tracker's address, the rest stays
+        ReplaceLoopbackPeers(body, length, htonl(LAN_TRACKER_IP));
+        CHECK(ipOfPort(body, length, 7001) == LAN_TRACKER_IP);
+        CHECK(ipOfPort(body, length, 7002) == LAN_PEER_IP);
+        CHECK(readCount(true, body, length) == 2);      // frees body
+
+        // the bitfield after a replaced address is unchanged
+        CHECK(registry.getPeers(torrent.bytes, b.bytes, &body, length));
+        if (body != nullptr)
+        {
+            ReplaceLoopbackPeers(body, length, htonl(LAN_TRACKER_IP));
+            uint32_t entryLength = (uint32_t)sizeof(PeerInfo) + BITFIELD_LENGTH;
+            for (uint32_t offset = sizeof(PeerListHeader); offset + entryLength <= length; offset += entryLength)
+            {
+                const PeerInfo* info = (const PeerInfo*)(body + offset);
+                CHECK(!IsLoopbackIp(info->ip));
+                if (ntohs(info->port) == 7001)
+                    CHECK(memcmp(body + offset + sizeof(PeerInfo), bitfield, BITFIELD_LENGTH) == 0);
+            }
+            free(body);
+        }
+    }
+
     bool runTest(const char* name, void (*test)())
     {
         failures = 0;
@@ -319,6 +391,7 @@ bool runSelfTest()
         { "Silent peers expire",                            testExpiry },
         { "UNREGISTER leaves the registry empty",           testUnregister },
         { "Several threads at once",                        testThreads },
+        { "PEER_LIST: loopback replaced for remote peer",   testLoopbackReplaced },
     };
     const int count = (int)(sizeof(tests) / sizeof(tests[0]));
 

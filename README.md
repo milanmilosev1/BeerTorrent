@@ -73,7 +73,7 @@ All computers must be on the same network (Wi-Fi or Ethernet).
    .\Peer.exe run movie.mp4.torrent copy.mp4 7001 --tracker 192.168.1.10:6000
    ```
 
-If a peer runs on the same computer as the tracker, add `--ip` with that computer's address, so that the others can reach it:
+A peer on the same computer as the tracker can keep using `--tracker 127.0.0.1:6000`: the tracker gives the other computers that computer's network address instead of `127.0.0.1`. Use `--ip` only if the others must use a different address (for example behind NAT):
 
 ```powershell
 .\x64\Release\Peer.exe run movie.mp4.torrent movie.mp4 7000 --tracker 192.168.1.10:6000 --ip 192.168.1.10

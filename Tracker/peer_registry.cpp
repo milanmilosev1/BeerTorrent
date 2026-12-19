@@ -336,3 +336,35 @@ size_t PeerRegistry::getPeerCount() const
     LeaveCriticalSection(&cs);
     return n;
 }
+
+// ---------- loopback addresses ----------
+
+bool IsLoopbackIp(uint32_t ip)
+{
+    return (ntohl(ip) >> 24) == 127;
+}
+
+void ReplaceLoopbackPeers(uint8_t* body, uint32_t bodyLength, uint32_t replacementIp)
+{
+    if (body == nullptr || replacementIp == 0 || IsLoopbackIp(replacementIp) ||
+        bodyLength < sizeof(PeerListHeader))
+        return;
+
+    PeerListHeader header;
+    memcpy(&header, body, sizeof(header));
+    uint32_t count = ntohs(header.count);
+    uint64_t entryLength = sizeof(PeerInfo) + (uint64_t)ntohl(header.bitfieldLength);
+
+    uint64_t offset = sizeof(PeerListHeader);
+    for (uint32_t i = 0; i < count && offset + sizeof(PeerInfo) <= bodyLength; ++i)
+    {
+        PeerInfo info;
+        memcpy(&info, body + offset, sizeof(info));     // entries are not aligned
+        if (IsLoopbackIp(info.ip))
+        {
+            info.ip = replacementIp;
+            memcpy(body + offset, &info, sizeof(info));
+        }
+        offset += entryLength;
+    }
+}
