@@ -24,8 +24,9 @@ public:
         RECEIVE_CLOSED,         // closed, error or invalid message: drop the connection
     };
 
-    // takes ownership of the socket; remote is the address from accept
-    ClientConnection(SOCKET s, const PeerInfo& remote);
+    // takes ownership of the socket; remote is the address from accept, local is
+    // the tracker's own address on this connection (getsockname, ip 0 if unknown)
+    ClientConnection(SOCKET s, const PeerInfo& remote, const PeerInfo& local);
 
     ClientConnection(const ClientConnection&) = delete;
     ClientConnection& operator=(const ClientConnection&) = delete;
@@ -60,6 +61,7 @@ public:
 
     SOCKET getSocket() const;
     const PeerInfo& getRemoteAddress() const;
+    const PeerInfo& getLocalAddress() const;
 
 private:
     ~ClientConnection();        // only through release()
@@ -68,6 +70,7 @@ private:
 
     SOCKET           socket;
     PeerInfo         remoteAddress;
+    PeerInfo         localAddress;
     CRITICAL_SECTION sendCs;
     volatile LONG    references;
     mutable volatile LONG disconnected;

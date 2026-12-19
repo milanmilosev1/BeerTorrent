@@ -3,8 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-ClientConnection::ClientConnection(SOCKET s, const PeerInfo& remote)
-    : socket(s), remoteAddress(remote), references(1), disconnected(0),
+ClientConnection::ClientConnection(SOCKET s, const PeerInfo& remote, const PeerInfo& local)
+    : socket(s), remoteAddress(remote), localAddress(local), references(1), disconnected(0),
       headerReceived(0), body(nullptr), bodyReceived(0), lastReceive(GetTickCount64())
 {
     memset(&header, 0, sizeof(header));
@@ -145,4 +145,9 @@ SOCKET ClientConnection::getSocket() const
 const PeerInfo& ClientConnection::getRemoteAddress() const
 {
     return remoteAddress;
+}
+
+const PeerInfo& ClientConnection::getLocalAddress() const
+{
+    return localAddress;
 }

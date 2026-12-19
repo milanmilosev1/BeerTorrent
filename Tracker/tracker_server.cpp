@@ -268,7 +268,19 @@ void TrackerServer::tlLoop()
                 PeerInfo remote;
                 remote.ip = address.sin_addr.s_addr;
                 remote.port = address.sin_port;
-                ClientConnection* client = new ClientConnection(s, remote);
+
+                // our address as this client sees it: given out instead of loopback addresses
+                PeerInfo local = {};
+                sockaddr_in localAddress;
+                int localLength = sizeof(localAddress);
+                if (getsockname(s, (sockaddr*)&localAddress, &localLength) == 0 &&
+                    localAddress.sin_family == AF_INET)
+                {
+                    local.ip = localAddress.sin_addr.s_addr;
+                    local.port = localAddress.sin_port;
+                }
+
+                ClientConnection* client = new ClientConnection(s, remote, local);
                 if (!list.add(s, client))
                     client->release();
             }
@@ -387,9 +399,7 @@ bool TrackerServer::handleRegister(const TrackerRequest& request)
     uint32_t length;
     if (!registry->getPeers(message->infoHash, message->peerId, &list, length))
         return false;
-    bool sent = request.connection->send(MSG_REGISTER_OK, list, length);
-    free(list);
-    return sent;
+    return sendPeerList(request.connection, MSG_REGISTER_OK, list, length);
 }
 
 bool TrackerServer::handleAnnounce(const TrackerRequest& request)
@@ -400,9 +410,7 @@ bool TrackerServer::handleAnnounce(const TrackerRequest& request)
     uint32_t length;
     if (!registry->announce(message->infoHash, message->peerId, GetTickCount64(), &list, length))
         return false;
-    bool sent = request.connection->send(MSG_PEER_LIST, list, length);
-    free(list);
-    return sent;
+    return sendPeerList(request.connection, MSG_PEER_LIST, list, length);
 }
 
 bool TrackerServer::handleGetPeers(const TrackerRequest& request)
@@ -413,7 +421,17 @@ bool TrackerServer::handleGetPeers(const TrackerRequest& request)
     uint32_t length;
     if (!registry->getPeers(message->infoHash, message->peerId, &list, length))
         return false;
-    bool sent = request.connection->send(MSG_PEER_LIST, list, length);
+    return sendPeerList(request.connection, MSG_PEER_LIST, list, length);
+}
+
+// A peer on our computer that connected over loopback is registered as 127.0.0.1.
+// That is right for other local peers, but a peer on another computer needs the
+// address it reaches this computer at: our end of its connection.
+bool TrackerServer::sendPeerList(ClientConnection* connection, uint8_t type, uint8_t* list, uint32_t length)
+{
+    if (!IsLoopbackIp(connection->getRemoteAddress().ip))
+        ReplaceLoopbackPeers(list, length, connection->getLocalAddress().ip);
+    bool sent = connection->send(type, list, length);
     free(list);
     return sent;
 }

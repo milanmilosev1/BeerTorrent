@@ -102,3 +102,16 @@ private:
     uint64_t lastSeq;           // registrations so far
     uint32_t randomState;
 };
+
+// A peer on the tracker's computer that registered over loopback is stored as
+// 127.x.x.x, which is useless to peers on other computers. Before a list goes to
+// such a peer, this replaces every loopback address (127.0.0.0/8) in a PEER_LIST
+// body (PeerListHeader + entries, as getPeers / announce build it) with
+// replacementIp: the tracker's address on that peer's connection, i.e. the same
+// computer as seen from there. The ports and bitfields stay as they are.
+// Does nothing if replacementIp is 0 or itself loopback, or past the end of a
+// body that is too short.
+void ReplaceLoopbackPeers(uint8_t* body, uint32_t bodyLength, uint32_t replacementIp);
+
+// ip in network byte order
+bool IsLoopbackIp(uint32_t ip);

@@ -89,6 +89,10 @@ private:
     void handleHave(const TrackerRequest& request);
     void handleUnregister(const TrackerRequest& request);
 
+    // sends a list from the registry and frees it; loopback addresses in it are
+    // replaced first if the client is on another computer
+    static bool sendPeerList(ClientConnection* connection, uint8_t type, uint8_t* list, uint32_t length);
+
     PeerRegistry* registry;
     SOCKET listenSocket;
     HANDLE tl;
